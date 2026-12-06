@@ -40,12 +40,12 @@ set-static-ip IP_ADDRESS="" GATEWAY="" DNS="8.8.8.8,1.1.1.1":
     echo "Static IP configured successfully!"
 
 
-# Cap the CPU's burst power so it stops thermal-throttling. This is what
-# cpu-power.service already applies at boot and after every resume, so the
-# recipe is only for getting back from `ujust boost` by hand.
-cool:
-    @sudo /usr/libexec/mshnwq-os/cpu-power cool
-
+# NOTE: there is no `ujust cool`, deliberately. cool is what
+# cpu-power.service applies at boot and after every resume, and the way back
+# from boost by hand is the waybar temperature module's right click (rofi, via
+# OpenApps --cpu in the dotfiles) -- or `cpu-power cool` directly. A recipe
+# that only ever undid another recipe was not worth keeping.
+#
 # Colder still: 10 W sustained and 60% max frequency, about 70 C under load,
 # at roughly a third off sustained build throughput. For a hot room, a lap, or
 # a long compile you do not need to finish quickly.
