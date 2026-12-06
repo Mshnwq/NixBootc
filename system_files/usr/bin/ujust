@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Minimal reimplementation of ublue's `ujust`.
+#
+# This variant builds on fedora-bootc, which ships no ublue tooling, so the
+# recipe runner has to come from here. Behaviour matches what the recipes
+# expect: `ujust` lists them, `ujust <recipe> [args...]` runs one.
+#
+# The aggregate justfile is generated at build time by 25-ujust.sh.
+set -euo pipefail
+
+JUSTFILE=/usr/share/ublue-os/justfile
+
+if [[ ! -f $JUSTFILE ]]; then
+  echo "ujust: $JUSTFILE is missing -- the image was built wrong" >&2
+  exit 1
+fi
+
+if [[ $# -eq 0 ]]; then
+  exec just --justfile "$JUSTFILE" --working-directory "$PWD" --list
+fi
+
+exec just --justfile "$JUSTFILE" --working-directory "$PWD" "$@"

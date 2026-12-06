@@ -1,0 +1,8 @@
+# Quieten the boot console for the same reason as etc/sysctl.d/10-console-loglevel.conf:
+# the greeter shares the VT with kernel output. sysctl only applies once
+# systemd reaches sysctl.service, so the kernel argument covers the window
+# before that.
+#
+# loglevel=3 keeps errors and above visible; the full log remains in the
+# journal. Drop this file if you are debugging an early-boot problem.
+kargs = ["quiet", "loglevel=3"]

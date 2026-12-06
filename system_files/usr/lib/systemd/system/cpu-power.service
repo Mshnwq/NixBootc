@@ -1,0 +1,23 @@
+[Unit]
+Description=CPU thermal policy (cap burst power, prefer efficiency)
+Documentation=file:/usr/libexec/mshnwq-os/cpu-power
+
+# Runs at boot AND on resume, because every sysfs value the script writes is
+# lost across suspend. Ordering After= the sleep targets is what makes the
+# WantedBy= on those targets fire on the way back UP rather than on the way
+# down -- a unit merely wanted by suspend.target would run as the machine
+# goes to sleep, which is useless here.
+After=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mshnwq-os/cpu-power cool
+
+# Deliberately NO RemainAfterExit. With it the unit sits in "active (exited)"
+# after boot, and systemd treats the start on resume as a no-op because the
+# unit is already active -- the policy would then never be re-applied after
+# the first suspend, which is the entire reason this unit exists.
+
+[Install]
+WantedBy=multi-user.target
+WantedBy=suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target

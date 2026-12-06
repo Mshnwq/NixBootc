@@ -1,0 +1,281 @@
+---
+name: Build container image
+on:
+  pull_request:
+    branches:
+      - main
+  # schedule:
+  #   - cron: '05 10 * * *'  # 10:05am UTC everyday
+  push:
+    branches:
+      # One branch, one image. This repository has no variant branches: the
+      # Bazzite lineage and the minimal-image/minimal-tty experiments that led
+      # here all lived in the predecessor repo (Mshnwq/Bazzite-Hyprland-Nix)
+      # and are not carried over. If a variant is ever wanted, add it here and
+      # give it a name suffix in `Prepare environment` so it publishes to its
+      # own package instead of over this one's `latest`.
+      - main
+    paths-ignore:
+      - "**/README.md"
+  workflow_dispatch:
+
+env:
+  IMAGE_DESC: "My Customized Universal Blue Image"
+  IMAGE_KEYWORDS: "bootc,ublue,universal-blue"
+  IMAGE_LOGO_URL: "https://avatars.githubusercontent.com/u/120078124?s=200&v=4" # Put your own image here for a fancy profile on https://artifacthub.io/!
+  IMAGE_NAME: "${{ github.event.repository.name }}" # output image name, usually same as repo name
+  IMAGE_REGISTRY: "ghcr.io/${{ github.repository_owner }}" # do not edit
+  DEFAULT_TAG: "latest"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref || github.run_id }}-${{ inputs.brand_name}}-${{ inputs.stream_name }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint build scripts
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      # The same script you run locally as `preflight`, so CI and local
+      # cannot drift. shellcheck is preinstalled on GitHub's ubuntu runners;
+      # checks needing visudo/just/rpm report as skipped there.
+      - name: Preflight
+        run: ./tools/preflight.sh
+
+  build_push:
+    name: Build and push image
+    runs-on: ubuntu-24.04
+
+    # The jobs used to run concurrently, which meant a red lint job did not stop
+    # an image from being pushed. preflight is offline and finishes in seconds,
+    # so gating on it costs almost nothing and removes the case where a build
+    # publishes over a lint failure nobody looked at.
+    needs: lint
+
+    strategy:
+      fail-fast: false
+      matrix:
+        source_suffix:
+          # base-main has no -nvidia* variants -- ghcr.io/ublue-os/base-main-nvidia
+          # does not exist, so a suffix here fails at the pull. NVIDIA on this
+          # branch would come from the akmods route instead.
+          - "" # base-main, no desktop
+          # AMD/INTEL GPU
+          # - "-gnome"  # Gnome
+          # New nvidia GPU
+          # - "-nvidia-open"  # KDE
+          # - "-gnome-nvidia-open"  # Gnome
+          # Old nvidia GPU -- what main builds; no base-main equivalent.
+          # - "-nvidia" # KDE
+          # - "-gnome-nvidia"  # Gnome
+
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+
+    steps:
+      - name: Prepare environment
+        run: |
+          # Lowercase the image uri
+          echo "IMAGE_REGISTRY=${IMAGE_REGISTRY,,}" >> ${GITHUB_ENV}
+          # IMAGE_NAME comes from the repository name and is lowercased here,
+          # so this repo publishes to ghcr.io/<owner>/nixbootc with nothing
+          # hardcoded. Rename the repo and the package follows; that is
+          # deliberate, because the predecessor spent its life as
+          # `bazzite-hyprland-nix` after the Bazzite base was gone.
+          #
+          # Anything needing the REPOSITORY name rather than the image name
+          # must use github.event.repository.name: this variable is lowercased
+          # and may carry a variant suffix, so the two are not interchangeable.
+          NAME="${IMAGE_NAME,,}${{ matrix.source_suffix }}"
+          echo "IMAGE_NAME=${NAME}" >> ${GITHUB_ENV}
+
+      # These stage versions are pinned by https://github.com/renovatebot/renovate
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      # This is optional, but if you see that your builds are way too big for the runners, you can enable this by uncommenting the following lines:
+      - name: Maximize build space
+        uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6
+      # - name: Mount BTRFS for podman storage
+      #   uses: ublue-os/container-storage-action@main
+
+      - name: Get current date
+        id: date
+        run: |
+          # This generates a timestamp like what is defined on the ArtifactHub documentation
+          # E.G: 2022-02-08T15:38:15Z'
+          # https://artifacthub.io/docs/topics/repositories/container-images/
+          # https://linux.die.net/man/1/date
+          echo "date=$(date -u +%Y\-%m\-%d\T%H\:%M\:%S\Z)" >> $GITHUB_OUTPUT
+          echo "SHORT_SHA=${GITHUB_SHA::7}" >> $GITHUB_ENV
+
+      # Image metadata for https://artifacthub.io/ - This is optional but is highly recommended so we all can get a index of all the custom images
+      # The metadata by itself is not going to do anything, you choose if you want your image to be on ArtifactHub or not.
+      - name: Image Metadata
+        uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
+        id: metadata
+        with:
+          # This generates all the tags for your image, you can add custom tags here too!
+          tags: |
+            type=raw,value=${{ env.DEFAULT_TAG }}
+            type=raw,value=${{ env.SHORT_SHA }}
+            type=raw,value={{date 'YYYYMMDD'}}
+            type=sha,enable=${{ github.event_name == 'pull_request' }}
+            type=ref,event=pr
+          labels: |
+            io.artifacthub.package.readme-url=https://raw.githubusercontent.com/${{ github.repository_owner }}/${{ github.event.repository.name }}/refs/heads/main/README.md
+            org.opencontainers.image.created=${{ steps.date.outputs.date }}
+            org.opencontainers.image.description=${{ env.IMAGE_DESC }}
+            org.opencontainers.image.documentation=https://raw.githubusercontent.com/${{ github.repository_owner }}/${{ github.event.repository.name }}/refs/heads/main/README.md
+            org.opencontainers.image.source=https://github.com/${{ github.repository_owner }}/${{ github.event.repository.name }}/blob/main/Containerfile
+            org.opencontainers.image.title=${{ env.IMAGE_NAME }}
+            org.opencontainers.image.url=https://github.com/${{ github.repository_owner }}/${{ github.event.repository.name }}
+            org.opencontainers.image.vendor=${{ github.repository_owner }}
+            org.opencontainers.image.version=${{ env.DEFAULT_TAG }}
+            io.artifacthub.package.deprecated=false
+            io.artifacthub.package.keywords=${{ env.IMAGE_KEYWORDS }}
+            io.artifacthub.package.license=Apache-2.0
+            io.artifacthub.package.logo-url=${{ env.IMAGE_LOGO_URL }}
+            io.artifacthub.package.prerelease=false
+            containers.bootc=1
+          sep-tags: " "
+          sep-annotations: " "
+
+      - name: Build Image
+        id: build_image
+        uses: redhat-actions/buildah-build@7a95fa7ee0f02d552a32753e7414641a04307056 # v2
+        with:
+          containerfiles: |
+            ./Containerfile
+          # Postfix image name with -custom to make it a little more descriptive
+          # Syntax: https://docs.github.com/en/actions/learn-github-actions/expressions#format
+          image: ${{ env.IMAGE_NAME }}
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: ${{ steps.metadata.outputs.labels }}
+          # fedora-bootc is an OCI image. Building as docker schema2 made
+          # buildah recompress all 65 base layers, changing every digest, so
+          # the published image shared ZERO layers with its own base -- anyone
+          # who already had fedora-bootc still downloaded the whole thing, and
+          # bootc upgrade deltas were worse. Staying OCI keeps base layers
+          # byte-identical. (base-main is docker schema2, so this never showed
+          # up on the minimal branches.)
+          #
+          # NOTE: the "Rechunk image" step below re-derives every layer from
+          # the merged tree, so the PUBLISHED image no longer carries the
+          # base's layers byte-identically either way. This setting still
+          # matters for the intermediate image rpm-ostree reads, and for the
+          # media types, so it stays -- but the sharing argument above now
+          # applies only up to the rechunk.
+          oci: true
+          build-args: |
+            SOURCE_SUFFIX=${{ matrix.source_suffix }}
+
+      # Re-derive the layer set from the merged filesystem.
+      #
+      # WHY: the Containerfile is one RUN on top of fedora-bootc's 65 base
+      # layers. 44-strip-base.sh removes 540 MiB of packages, and the deployed
+      # system really is that much smaller -- but deleting a file that lives in
+      # a base layer writes a whiteout rather than reclaiming its bytes, so the
+      # published image did not shrink at all. It grew 0.2 MiB.
+      #
+      # `rpm-ostree compose build-chunked-oci` rebuilds the image from the
+      # merged tree, so removed content is simply absent. Measured on this
+      # image: 1357.2 MiB -> 972.5 MiB, a 384.7 MiB / 28% reduction. Part of
+      # that is the removals and part is deduplication -- rpm-ostree reports
+      # "Duplicates: 2672" across the base layers. See tools/rechunk-measure.sh,
+      # which is the script that measured it.
+      #
+      # ubuntu-24.04 has no rpm-ostree, so it runs inside fedora-bootc against
+      # the host's root containers-storage. Verified locally to produce a
+      # digest byte-identical to a host-native run.
+      #
+      # buildah-build writes to the ROOTLESS store and push-to-registry reads
+      # from it, but rpm-ostree needs root -- hence the save/load round trips.
+      # Tarballs are deleted immediately; "Maximize build space" above provides
+      # the headroom.
+      #
+      # NO SILENT FALLBACK: if any of this fails the job fails and nothing is
+      # published, leaving the previous image live. Pushing the un-rechunked
+      # image on error would look like success and quietly cost 385 MiB.
+      - name: Rechunk image
+        id: rechunk
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        run: |
+          set -euxo pipefail
+          FIRST_TAG="$(echo '${{ steps.metadata.outputs.tags }}' | awk '{print $1}')"
+          SRC="localhost/${IMAGE_NAME}:${FIRST_TAG}"
+          DST="localhost/${IMAGE_NAME}:rechunked"
+
+          podman save --format oci-archive -o /tmp/pre.tar "${SRC}"
+          sudo podman load -i /tmp/pre.tar
+          rm -f /tmp/pre.tar
+
+          sudo podman run --rm --privileged --security-opt label=disable \
+            -v /var/lib/containers/storage:/var/lib/containers/storage \
+            quay.io/fedora/fedora-bootc:45 \
+            rpm-ostree compose build-chunked-oci \
+              --bootc --format-version=2 \
+              --from "${SRC}" \
+              --output "containers-storage:${DST}"
+
+          # Cheap insurance against publishing something that will not boot.
+          sudo podman run --rm "${DST}" bootc container lint
+
+          sudo podman save --format oci-archive -o /tmp/post.tar "${DST}"
+          sudo chown "$(id -u):$(id -g)" /tmp/post.tar
+          LOADED="$(podman load -i /tmp/post.tar | sed -n 's/^Loaded image: *//p' | head -1)"
+          rm -f /tmp/post.tar
+          test -n "${LOADED}"
+
+          # Re-point every tag the push step will look for at the rechunked
+          # image, replacing the originals in the rootless store.
+          for t in ${{ steps.metadata.outputs.tags }}; do
+            podman tag "${LOADED}" "localhost/${IMAGE_NAME}:${t}"
+          done
+          podman images "localhost/${IMAGE_NAME}"
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push To GHCR
+        uses: redhat-actions/push-to-registry@5ed88d269cf581ea9ef6dd6806d01562096bee9c # v2
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        id: push
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ github.token }}
+        with:
+          registry: ${{ env.IMAGE_REGISTRY }}
+          image: ${{ env.IMAGE_NAME }}
+          tags: ${{ steps.metadata.outputs.tags }}
+          username: ${{ env.REGISTRY_USER }}
+          password: ${{ env.REGISTRY_PASSWORD }}
+
+      # This section is optional and only needs to be enabled if you plan on distributing
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad # v4.0.0
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        with:
+          cosign-release: "v2.6.1"
+
+      - name: Sign container image
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        run: |
+          IMAGE_FULL="${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAME }}"
+          for tag in ${{ steps.metadata.outputs.tags }}; do
+            cosign sign -y --key env://COSIGN_PRIVATE_KEY $IMAGE_FULL:$tag
+          done
+        env:
+          TAGS: ${{ steps.push.outputs.digest }}
+          COSIGN_EXPERIMENTAL: false
+          COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}

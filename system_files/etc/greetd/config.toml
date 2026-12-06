@@ -1,0 +1,16 @@
+# greetd + tuigreet, replacing SDDM on this variant.
+#
+# tuigreet reads /usr/share/wayland-sessions, so the "Hyprland (NixGL)" entry
+# shipped by this image is offered here exactly as it was under SDDM. Unlike
+# SDDM it does not list users -- you type the username -- which is why the old
+# sddm.conf.d/hide-nix-build-users.conf (hiding Nix's UID 30000+ build users)
+# has no equivalent and was dropped.
+
+[terminal]
+# vt1: kmscon takes tty2/3/5 and holds DRM there, so vt1 is the one VT with no
+# contention. A compositor started from this seat can take DRM master cleanly.
+vt = 1
+
+[default_session]
+command = "tuigreet --time --remember --remember-user-session --sessions /usr/share/wayland-sessions"
+user = "greetd"

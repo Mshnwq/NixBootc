@@ -1,0 +1,38 @@
+# Anaconda installer ISO, minimal module set: Storage and Runtime only.
+#
+# No network, security, services, users or timezone screens. For an install
+# where those are handled elsewhere -- or by hand afterwards.
+#
+# WARNING, and the reason this file is not a drop-in alternative to
+# iso-full.toml: with the Users module disabled the installer never asks for an
+# account, and the %post below does not create one. An install from this config
+# finishes with nothing to log in as. To use it, add a user in the kickstart
+# (`useradd` plus a password or an authorized key) in a LOCAL copy -- not in
+# this file, which is committed, for the same reason disk_config/disk-vm.toml is
+# gitignored.
+#
+# Nothing selects this automatically; build-vm picks iso-full.toml for
+# `--type iso`. Reach it with OS_DISK_CONFIG=disk_config/iso-minimal.toml.
+#
+# Was iso-gnome.toml. The old name described a ublue spin, not this behaviour.
+[customizations.installer.kickstart]
+contents = """
+%post
+# Installed systems track this repo's image, not the upstream template.
+bootc switch --mutate-in-place --transport registry ghcr.io/mshnwq/nixbootc:latest
+%end
+"""
+
+[customizations.installer.modules]
+enable = [
+  "org.fedoraproject.Anaconda.Modules.Storage",
+  "org.fedoraproject.Anaconda.Modules.Runtime"
+]
+disable = [
+  "org.fedoraproject.Anaconda.Modules.Network",
+  "org.fedoraproject.Anaconda.Modules.Security",
+  "org.fedoraproject.Anaconda.Modules.Services",
+  "org.fedoraproject.Anaconda.Modules.Users",
+  "org.fedoraproject.Anaconda.Modules.Subscription",
+  "org.fedoraproject.Anaconda.Modules.Timezone"
+]

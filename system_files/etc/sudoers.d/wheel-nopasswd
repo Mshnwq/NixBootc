@@ -1,0 +1,3 @@
+# Single-user machine: passwordless sudo for the wheel group.
+# Delete this file (or fork the image) if you want password prompts back.
+%wheel ALL=(ALL:ALL) NOPASSWD: ALL

@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# CPU thermal policy. Replaces auto-cpufreq, which this image no longer builds.
+#
+# THE PROBLEM, measured on this hardware. The target machine is an i7-10510U:
+# a 15 W part whose firmware lets it burst to 44 W in a 2.4 ms window, boosting
+# to 4.9 GHz. A thin chassis cannot answer a 44 W spike, so the die reaches
+# PROCHOT, the cores drop to ~700 MHz until it cools, and the cycle repeats.
+# Over one 4h53m session this machine logged 17,404 core_throttle_count events
+# across four cores while sitting at 71-75 C.
+#
+# THE FIX. Cap the BURST limit (PL2) and leave the SUSTAINED budget (PL1)
+# alone. A long compile is limited by PL1, so capping PL2 costs it nothing; all
+# that is lost is the first fraction of a second of a frequency spike, which is
+# also all that was producing the heat. Measured immediately after:
+#
+#   package 75 C -> 70-73 C, and 0 throttle events in 60 s
+#   under a nix build pinned at 100%
+#
+# Pairing that with EPP=balance_power stops the governor chasing peak
+# frequency for short interactive bursts, which is where the rest went.
+#
+# MODES
+#   cool            PL2 30 W, EPP balance_power. Applied at boot and on resume.
+#   boost [MIN]     PL2 44 W, EPP performance -- i.e. firmware defaults, the
+#                   cap lifted. With MIN, reverts itself after that many
+#                   minutes via a transient systemd timer.
+#   status          Print limits, EPP, governor, temperature, throttle counts.
+#
+# Every value here lives in sysfs, so all of it is lost on reboot and on resume
+# from suspend. cpu-power.service re-applies `cool` at both points, which means
+# a `boost` lasts until you run `cool`, suspend, reboot, or MIN expires.
+#
+# NOTHING HERE IS FATAL. This image also boots in VMs and on machines with no
+# intel-rapl and no intel_pstate, so every write is guarded and every failure
+# is a warning: a missing knob must never fail the boot.
+set -euo pipefail
+
+RAPL=/sys/class/powercap/intel-rapl:0
+PSTATE=/sys/devices/system/cpu/intel_pstate
+
+# Firmware default for PL2, read off this machine before anything was changed.
+# It is NOT discoverable at runtime: constraint_1_max_power_uw reads 0 here,
+# so there is nothing to restore *from* and the number has to be recorded.
+PL2_BOOST_UW=44000000
+PL2_COOL_UW=30000000
+PL2_COOLER_UW=22000000
+
+# PL1, the sustained budget, is what sets the temperature a long build settles
+# at -- and unlike PL2 its firmware default IS discoverable, from
+# constraint_0_max_power_uw. So `boost` restores the real default instead of a
+# number written down here.
+PL1_COOL_UW=12000000
+PL1_COOLER_UW=10000000
+
+# Measured on this machine: a build at PL1 15 W settled at 92 C, which is
+# 4.5 C/W over a 25 C ambient. That figure is normal-to-mildly-poor for a thin
+# U-series chassis, and Tjmax for this part is 100 C, so 92 C was safe but
+# close enough to be unpleasant. Predictions from the same 4.5 C/W:
+#
+#   PL1 15 W  ->  ~92 C    firmware default, what `boost` restores
+#   PL1 12 W  ->  ~79 C    `cool`, the default policy
+#   PL1 10 W  ->  ~70 C    `cooler`
+#
+# Sustained throughput scales with PL1, so `cool` costs roughly a fifth of a
+# long compile and `cooler` roughly a third. Interactive feel does NOT scale
+# with it: that comes from the PL2 burst, which stays generous in both modes,
+# which is why the machine still feels quick with a 12 W ceiling.
+#
+# Do not read a single idle sample as the thermal baseline. One taken five
+# minutes after a hot session read 4.46 W at 78 C -- 11.9 C/W -- which
+# disagrees with the loaded figure by 2.7x because it was heat soak decaying,
+# not a steady state. A real idle baseline needs ~20 minutes of quiet.
+
+REVERT_UNIT=cpu-power-revert
+
+# Resolved so the scheduled revert points at this same script by absolute
+# path. systemd-run requires one, and resolving it also makes the script
+# testable from a checkout instead of only from /usr/libexec.
+SELF=$(readlink -f "$0")
+
+write_sysfs() { # path value label -- always returns success
+  local path=$1 value=$2 label=$3
+  if [[ ! -e $path ]]; then
+    echo "cpu-power: no $label on this system ($path absent), skipping" >&2
+    return 0
+  fi
+  if ! printf '%s\n' "$value" >"$path" 2>/dev/null; then
+    echo "cpu-power: could not set $label -- firmware may lock it" >&2
+    return 0
+  fi
+  return 0
+}
+
+set_epp() { # value
+  local want=$1 f n=0
+  for f in /sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference; do
+    [[ -e $f ]] || continue
+    write_sysfs "$f" "$want" "EPP"
+    n=$((n + 1))
+  done
+  if (( n == 0 )); then
+    echo "cpu-power: no EPP interface (not intel_pstate in active mode?)" >&2
+  fi
+}
+
+cancel_revert() {
+  systemctl stop "${REVERT_UNIT}.timer" 2>/dev/null || true
+}
+
+read_uw() { # path -- prints whole watts, or "?"
+  local v
+  v=$(cat "$1" 2>/dev/null) || { echo "?"; return 0; }
+  echo $(( v / 1000000 ))
+}
+
+pl1_default_uw() { # firmware's own sustained limit, or 15 W if unreadable
+  local v
+  v=$(cat "$RAPL/constraint_0_max_power_uw" 2>/dev/null) || v=0
+  if (( v > 0 )); then echo "$v"; else echo 15000000; fi
+}
+
+mode_cool() {
+  cancel_revert
+  write_sysfs "$RAPL/constraint_0_power_limit_uw" "$PL1_COOL_UW" "PL1 sustained limit"
+  write_sysfs "$RAPL/constraint_1_power_limit_uw" "$PL2_COOL_UW" "PL2 burst limit"
+  write_sysfs "$PSTATE/max_perf_pct" 100 "max_perf_pct"
+  set_epp balance_power
+  echo "cpu-power: cool -- sustained $(( PL1_COOL_UW / 1000000 ))W, burst $(( PL2_COOL_UW / 1000000 ))W, EPP balance_power (~79 C under load)"
+}
+
+mode_cooler() {
+  cancel_revert
+  write_sysfs "$RAPL/constraint_0_power_limit_uw" "$PL1_COOLER_UW" "PL1 sustained limit"
+  write_sysfs "$RAPL/constraint_1_power_limit_uw" "$PL2_COOLER_UW" "PL2 burst limit"
+  write_sysfs "$PSTATE/max_perf_pct" 60 "max_perf_pct"
+  set_epp power
+  echo "cpu-power: cooler -- sustained $(( PL1_COOLER_UW / 1000000 ))W, burst $(( PL2_COOLER_UW / 1000000 ))W, EPP power, 60% max freq (~70 C under load)"
+  echo "cpu-power: expect roughly a third off sustained build throughput"
+}
+
+mode_boost() {
+  local minutes=${1-}
+  local pl1
+  pl1=$(pl1_default_uw)
+  write_sysfs "$RAPL/constraint_0_power_limit_uw" "$pl1" "PL1 sustained limit"
+  write_sysfs "$RAPL/constraint_1_power_limit_uw" "$PL2_BOOST_UW" "PL2 burst limit"
+  write_sysfs "$PSTATE/max_perf_pct" 100 "max_perf_pct"
+  set_epp performance
+  echo "cpu-power: boost -- sustained $(( pl1 / 1000000 ))W, burst $(( PL2_BOOST_UW / 1000000 ))W, EPP performance"
+  echo "cpu-power: a long build in this mode settles near 92 C; Tjmax is 100 C"
+
+  cancel_revert
+  if [[ -n $minutes ]]; then
+    if [[ ! $minutes =~ ^[0-9]+$ ]] || (( minutes < 1 )); then
+      echo "cpu-power: MIN must be a positive whole number of minutes" >&2
+      exit 2
+    fi
+    local err
+    if err=$(systemd-run --quiet --on-active="${minutes}m" --unit="$REVERT_UNIT" \
+               --description="Revert CPU boost to cool" \
+               "$SELF" cool 2>&1); then
+      echo "cpu-power: reverting to cool in ${minutes}m"
+    else
+      # Report what systemd actually said. Swallowing it here once cost a
+      # debugging detour: the only fault was that the script was being run
+      # from a checkout, so the path it scheduled did not exist yet.
+      echo "cpu-power: could not schedule the revert: ${err:-unknown error}" >&2
+      echo "cpu-power: boost is active; run 'ujust cool' when you are done" >&2
+    fi
+  else
+    echo "cpu-power: stays until you run cool, or until suspend or reboot"
+  fi
+}
+
+mode_status() {
+  local epp gov drv t tot=0 c n
+  epp=$(cat /sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference 2>/dev/null || echo "?")
+  gov=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_governor 2>/dev/null || echo "?")
+  drv=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_driver 2>/dev/null || echo "?")
+
+  printf 'driver      %s (%s), EPP %s\n' "$drv" "$gov" "$epp"
+  printf 'PL1 (all day)  %sW   [cool=%sW  cooler=%sW  boost=%sW]\n' \
+    "$(read_uw "$RAPL/constraint_0_power_limit_uw")" \
+    "$(( PL1_COOL_UW / 1000000 ))" "$(( PL1_COOLER_UW / 1000000 ))" \
+    "$(( $(pl1_default_uw) / 1000000 ))"
+  printf 'PL2 (burst)    %sW   [cool=%sW  boost=%sW]\n' \
+    "$(read_uw "$RAPL/constraint_1_power_limit_uw")" \
+    "$(( PL2_COOL_UW / 1000000 ))" "$(( PL2_BOOST_UW / 1000000 ))"
+  printf 'max_perf_pct   %s\n' "$(cat "$PSTATE/max_perf_pct" 2>/dev/null || echo '?')"
+
+  for t in /sys/class/thermal/thermal_zone*; do
+    [[ -e $t/type ]] || continue
+    printf 'temp  %-16s %sC\n' "$(cat "$t/type")" "$(( $(cat "$t/temp") / 1000 ))"
+  done
+
+  # core_throttle_count is PER PHYSICAL CORE, but every SMT sibling exposes
+  # its own copy of the same counter. Summing /sys/.../cpu*/ blindly double
+  # counts on this 4-core/8-thread part -- it reported exactly 2x the real
+  # figure before this dedupe. Key on package:core and count each core once.
+  local -A seen=()
+  local cpudir pkg core key
+  n=0
+  for c in /sys/devices/system/cpu/cpu*/thermal_throttle/core_throttle_count; do
+    [[ -e $c ]] || continue
+    cpudir=${c%/thermal_throttle/core_throttle_count}
+    pkg=$(cat "$cpudir/topology/physical_package_id" 2>/dev/null || echo 0)
+    core=$(cat "$cpudir/topology/core_id" 2>/dev/null || echo "$cpudir")
+    key="$pkg:$core"
+    [[ -n ${seen[$key]-} ]] && continue
+    seen[$key]=1
+    tot=$(( tot + $(cat "$c") ))
+    n=$((n + 1))
+  done
+  if (( n > 0 )); then
+    printf 'throttle events (since boot, %s cores)  %s\n' "$n" "$tot"
+  fi
+
+  if systemctl is-active --quiet "${REVERT_UNIT}.timer" 2>/dev/null; then
+    printf 'pending revert: %s\n' \
+      "$(systemctl show -p TimersCalendar -p NextElapseUSecMonotonic --value "${REVERT_UNIT}.timer" 2>/dev/null | tr '\n' ' ')"
+  fi
+}
+
+case "${1-status}" in
+cool) mode_cool ;;
+cooler) mode_cooler ;;
+boost) mode_boost "${2-}" ;;
+status) mode_status ;;
+*)
+  cat >&2 <<USAGE
+usage: cpu-power {cool|cooler|boost [MINUTES]|status}
+
+  cool            12 W sustained, 30 W burst -- the boot default, ~79 C
+  cooler          10 W sustained, 60% max frequency -- ~70 C, a third slower
+  boost [MIN]     lift the cap for full turbo, optionally for MIN minutes
+  status          show limits, temperature and throttle counters
+
+Prefer the just recipes: ujust cool / ujust cooler / ujust boost / ujust cpu-status
+USAGE
+  exit 2
+  ;;
+esac

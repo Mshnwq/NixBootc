@@ -1,0 +1,15 @@
+# useradd defaults.
+#
+# Overridden from the base purely to set SHELL. Users created by
+# bootc-image-builder customisations, kickstarts or plain `useradd` inherit
+# this, so the account exists with zsh from the start rather than needing
+# `ujust install-rice` to run `usermod --shell` after the fact.
+#
+# zsh is installed by 10-packages.sh; /etc/shells already lists it.
+GROUP=100
+HOME=/var/home
+INACTIVE=-1
+EXPIRE=
+SHELL=/usr/bin/zsh
+SKEL=/etc/skel
+CREATE_MAIL_SPOOL=yes

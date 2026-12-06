@@ -1,0 +1,36 @@
+# Anaconda installer ISO, full interactive install.
+#
+# Used by `build-vm --type iso`. The kickstart %post is the point: whatever the
+# ISO was built from, the installed system is switched to track this repo's
+# image, so an install does not leave someone on a stale snapshot.
+#
+# This file was called iso-kde.toml, inherited from the ublue template where the
+# KDE and GNOME spins needed different installer configurations. The name was
+# nonsense here -- this image ships neither; it has tuigreet. What actually
+# differs between this and iso-minimal.toml is which Anaconda modules run, so
+# they are named for that now.
+#
+# https://anaconda-installer.readthedocs.io/en/latest/intro.html
+# https://fedoraproject.org/wiki/Anaconda
+[customizations.installer.kickstart]
+contents = """
+%post
+# Installed systems track this repo's image, not the upstream template.
+bootc switch --mutate-in-place --transport registry ghcr.io/mshnwq/nixbootc:latest
+%end
+"""
+
+[customizations.installer.modules]
+enable = [
+  "org.fedoraproject.Anaconda.Modules.Storage",
+  "org.fedoraproject.Anaconda.Modules.Runtime",
+  "org.fedoraproject.Anaconda.Modules.Network",
+  "org.fedoraproject.Anaconda.Modules.Security",
+  "org.fedoraproject.Anaconda.Modules.Services",
+  "org.fedoraproject.Anaconda.Modules.Users",
+  "org.fedoraproject.Anaconda.Modules.Timezone"
+]
+
+disable = [
+  "org.fedoraproject.Anaconda.Modules.Subscription",
+]

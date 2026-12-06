@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Hyprland (NixGL)
+Comment=An intelligent dynamic tiling Wayland compositor
+Exec=/usr/libexec/mshnwq-os/hyprland-session.sh
+Type=Application
+DesktopNames=Hyprland

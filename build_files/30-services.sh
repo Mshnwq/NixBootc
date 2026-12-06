@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# systemd unit state. Runs after packages and config files are in place.
+set -xeuo pipefail
+
+# Some units exist on one base and not another -- ublue ships plymouth, and
+# upstream fedora-bootc does not. `systemctl disable` on a missing unit is a
+# hard error under `set -e`, which failed this build on fedora-bootc.
+#
+# Guard with an existence check rather than `|| true`: a blanket `|| true`
+# would also swallow a genuine failure to disable a unit that IS present,
+# which is exactly the kind of silent drift this repo tries to avoid.
+# NOTE: `systemctl cat` is NOT a usable existence test here -- it exits 0 for
+# a unit that does not exist, verified against fedora-bootc:45. Only
+# list-unit-files distinguishes them: empty output means absent.
+disable_if_present() {
+  local unit="$1"
+  if [[ -n "$(systemctl list-unit-files --no-legend "$unit" 2>/dev/null)" ]]; then
+    systemctl disable "$unit"
+  else
+    echo "skip: ${unit} is not present on this base"
+  fi
+}
+
+# greetd replaces SDDM on this variant. Its unit aliases display-manager.service,
+# which graphical.target pulls in at boot.
+systemctl enable greetd
+
+# Use wpa_supplicant, not iwd (backend selected in NetworkManager/conf.d).
+systemctl unmask wpa_supplicant
+systemctl enable wpa_supplicant
+
+# Bluetooth is deliberately NOT enabled here. Turn it on per machine:
+#
+#   sudo systemctl enable --now bluetooth   # every boot
+#   sudo systemctl start bluetooth          # this boot only
+#
+# The hardware and the whole stack have always been present and working: an
+# Intel CNVi controller behind btusb, hci0, neither soft- nor hard-blocked,
+# with bluez, iwlbluetooth-firmware and the pipewire bluez5 SPA plugin (A2DP,
+# LDAC, AAC, LC3, mSBC) installed from the start. The service had just never
+# been started, so every boot since this image existed had an idle controller
+# and not one journal entry about it -- a disabled unit is silent, and silence
+# reads like absent hardware. Verified on hardware 2026-12-05 after enabling
+# it by hand: `bluetoothctl show` reports Powered: yes with the A2DP and
+# handsfree UUIDs, and `bluetoothctl scan on` finds devices.
+#
+# Left off by choice, not by oversight: radio that is on by default is a
+# battery and attack-surface cost on a laptop that does not always need it.
+# This comment exists so the next person does not rediscover the stack from
+# scratch -- the finding was real, the enablement is the user's call.
+#
+# iwlbluetooth-firmware is on the 44-strip-base.sh guard list for this
+# reason -- the firmware for this controller ships in the same family as the
+# WiFi firmware that a removal already broke once.
+# systemctl enable bluetooth
+
+# CPU thermal policy, re-applied on every boot and every resume. Replaces
+# auto-cpufreq, which this image stopped building: see
+# /usr/libexec/mshnwq-os/cpu-power for the measurements that chose the limits,
+# and `ujust boost` to lift the cap when you want the full 44 W turbo.
+#
+# Unlike bluetooth above, this one IS enabled: it protects the hardware from a
+# thermal-throttle loop that was already happening (17,404 events in one
+# session), and `ujust boost` makes the opt-out a single command.
+systemctl enable cpu-power.service
+
+# Boot no longer blocks on the plymouth handoff. fedora-bootc ships no
+# plymouth at all, so on that base this is a no-op.
+disable_if_present plymouth-quit-wait.service
+
+# BOOT OPTIMIZATION FIXES
+disable_if_present NetworkManager-wait-online.service
+
+# Legacy sync point that serializes device probing.
+# https://discourse.ubuntu.com/t/long-boot-time-disable-systemd-udev-settle-service/69391
+# https://askubuntu.com/questions/888010/slow-booting-systemd-udev-settle-service
+systemctl mask systemd-udev-settle.service

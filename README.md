@@ -1,0 +1,719 @@
+# NixBootc
+
+A personal, cloud-native Linux desktop: an immutable [bootc](https://bootc-dev.github.io/bootc/) image
+built on [Bazzite](https://bazzite.gg/), running **Hyprland from Nix** on top of a Fedora Atomic base.
+
+[![Build container image](https://github.com/Mshnwq/NixBootc/actions/workflows/build.yml/badge.svg)](https://github.com/Mshnwq/NixBootc/actions/workflows/build.yml)
+
+The OS is not installed — it is *built*, *signed*, *pushed to a registry*, and *pulled* like any other
+container. Rolling back a bad update is a reboot, not a recovery session.
+
+> **bootc for the OS, Nix for everything above it.** `main` builds from
+> `quay.io/fedora/fedora-bootc:45` and publishes at **973 MB** — against 5.945 GB for the
+> Bazzite-based image it grew out of.
+>
+> Sections below describing a Qt/KDE stack, SDDM, `blueman`/`pavucontrol` or an in-image
+> virtualization stack are **the old image's** and are flagged where they appear. What is true
+> now: greetd + tuigreet, no Qt/KDE, GTK apps archived, virtualization and fonts in Nix, and
+> `ujust setup` driving `install-dotfiles → install-nix → install-home-manager`.
+>
+> Read **`IMAGES.md`** for the image-by-image comparison and how 963.8 MiB was reached, and
+> **`SPIKE.md`** for the boot findings and the downstream dotfiles issues.
+
+---
+
+## Branches and provenance
+
+One branch, `main`, publishing one image:
+
+| | |
+| --- | --- |
+| base | `quay.io/fedora/fedora-bootc:45` |
+| image | `ghcr.io/mshnwq/nixbootc` |
+| tags | `latest`, a `YYYYMMDD` datestamp, and the 7-character commit SHA |
+
+The image name is not written down anywhere — CI derives it from the repository
+name and lowercases it, so `NixBootc` becomes `nixbootc`. Rename the repo and the
+package follows. That is deliberate: the predecessor spent months publishing as
+`bazzite-hyprland-nix` after the Bazzite base was gone.
+
+**This repository starts fresh.** It grew out of
+[Mshnwq/Bazzite-Hyprland-Nix](https://github.com/Mshnwq/Bazzite-Hyprland-Nix),
+whose history is not carried over — the tree here is that project's `main` at the
+point the base finished moving to `fedora-bootc`. Three steps got there, and the
+sizes are the argument:
+
+| | |
+| --- | --- |
+| `bazzite-nvidia` | 5.71 GB — the original base |
+| `base-main` | 3.10 GB — ublue's smallest base with `ujust` |
+| `fedora-bootc` | **1.07 GB** — upstream Fedora, no ublue layer |
+
+`CONVO.md`, `REPORT.md`, `MIGRATION.md`, `IMAGES.md` and `SPIKE.md` are that
+work's records and are kept as written. They name branches
+(`spike-fedora-bootc`, `minimal-image`, `minimal-tty`) and packages
+(`bazzite-hyprland-nix*`) that exist in the **predecessor** repo, not this one.
+They are evidence, not instructions — where they state a measurement or a trap,
+it still holds; where they give a command, check the name first.
+
+---
+
+## Table of contents
+
+- [Branches and provenance](#branches-and-provenance)
+- [The idea](#the-idea)
+- [What's in the image](#whats-in-the-image)
+- [Installation](#installation)
+- [Post-install setup](#post-install-setup)
+- [Day-two operations](#day-two-operations)
+- [Building locally](#building-locally)
+- [The scripts](#the-scripts)
+- [Image signing](#image-signing)
+- [Repository layout](#repository-layout)
+- [Development shell](#development-shell)
+- [Credits](#credits)
+
+---
+
+## The idea
+
+Most desktop setups mix everything into one mutable filesystem and hope it stays coherent.
+This one splits responsibilities across three layers, each with its own update cadence and blast radius:
+
+| Layer | Manages | Mutable? | Updated by |
+| --- | --- | --- | --- |
+| **bootc image** (this repo) | Kernel, drivers, greeter, system tunables | No — atomic, versioned, signed | `bootc upgrade` + reboot |
+| **Nix / home-manager** | Hyprland, CLI tooling, dotfiles, user packages | Per-user, declarative | `home-manager switch` |
+| **Flatpak** | GUI applications | Sandboxed, per-app | `just install-custom-flatpaks` |
+
+The rule of thumb: **if it needs root or a reboot, it lives in the image. Everything else lives in Nix or Flatpak.**
+
+That is why Hyprland is *not* installed via `dnf` here. The image only ships the session entry
+(`Hyprland (NixGL)` → `start-hyprland`) and the audio/portal plumbing Nix packages expect; the compositor
+itself comes from [my dotfiles](https://github.com/Mshnwq/dotfiles) via home-manager, so it can be upgraded
+or rolled back without touching the base OS.
+
+### Build pipeline
+
+The base is an `ARG`: `main` builds on `quay.io/fedora/fedora-bootc:45`, and the
+archived `bazzite` branch builds on `ghcr.io/ublue-os/bazzite[-nvidia]:stable`.
+Everything below is the same either way.
+
+```text
+ quay.io/fedora/fedora-bootc:45        ← SOURCE_REGISTRY/SOURCE_IMAGE:SOURCE_TAG
+            │
+            │   FROM scratch AS ctx    ← the repo itself, bind-mounted at /ctx
+            ▼
+ build_files/build.sh                  ← orchestrator; every stage runs standalone
+            │
+            ├─ 05-ostree-layout.sh     /usr/local and /opt → /var/… symlinks
+            ├─ 10-packages.sh          dnf install the package set
+            ├─ 15-desktop-base.sh      portals, fonts, greeter
+            ├─ 20-system-files.sh      copy system_files/ into the image
+            ├─ 25-ujust.sh             generate the justfile ujust reads
+            ├─ 30-services.sh          systemctl enable / disable / mask
+            ├─ 40-nix.sh               stage the Determinate Nix installer
+            ├─ 44-strip-base.sh        remove 562 MiB the base ships, then GUARD
+            └─ 45-slim.sh              strip translations, docs, caches
+            │
+            ▼
+ ostree container commit
+            │
+            ▼
+ bootc container lint                  ← a structurally invalid image fails here
+            │
+            ▼
+ localhost/mshnwq-os:local             ← local builds stop here
+```
+
+`44-strip-base.sh` ends in an assertion that 35 named packages are still
+installed. `dnf remove` also removes reverse dependencies and newly orphaned
+ones, so a one-line removal can cascade — that guard has already turned one
+such cascade (119 packages, including `gtk3`, `Xwayland` and `mesa-dri-drivers`)
+into a failed build instead of an unbootable desktop. See `IMAGES.md`.
+
+### How CI works
+
+Two jobs, and a push only becomes a published image if the branch is on the
+allow-list.
+
+```text
+ TRIGGERS
+   push → main                                      (**/README.md ignored)
+   pull_request → main
+   workflow_dispatch
+        │
+        ├──────────────────────────────┬──────────────────────────────────┐
+        ▼                              ▼                                  │
+ ┌─────────────────────┐   ┌──────────────────────────────────────┐        │
+ │ job: lint           │   │ job: build_push                      │        │
+ │  Checkout           │   │  matrix: source_suffix = [""]        │        │
+ │  Preflight          │   │                                      │        │
+ │   └ tools/preflight │   │  needs: lint — gated on the job      │        │
+ │     .sh — the SAME  │   │                left                  │        │
+ │     script you run  │   │  Prepare environment                 │        │
+ │     locally         │   │  Checkout                            │        │
+ └──────────┬──────────┘   │  Maximize build space                │        │
+            │              │  Get current date                    │        │
+            └─ must pass ─▶│  Image Metadata  → tags, labels      │        │
+                           │  Build Image     → buildah-build     │        │
+                           │        │                             │        │
+                           │        ▼                             │        │
+                           │  Rechunk image            ┐          │        │
+                           │  Login to GHCR            │ gated on │        │
+                           │  Push To GHCR             │ branch + │        │
+                           │  Install Cosign           │ not a PR │        │
+                           │  Sign container image     ┘          │        │
+                           └──────────────────────────────────────┘        │
+                                       │                                   │
+                                       ▼                                   │
+                    ghcr.io/mshnwq/<repo>:latest  (public, cosign-signed) ◄─┘
+```
+
+**The gated steps.** Rechunk, login, push and sign all carry the same
+condition: not a `pull_request`, and the branch is the default branch. A PR
+therefore builds and lints but publishes nothing. The variant branches that
+each pushed to their own package are gone, so the per-branch name suffixes went
+with them — `main` publishes under the plain repository name.
+
+**What the rechunk step does.** `redhat-actions/buildah-build` produces one
+fat layer per `RUN`, which means a file deleted by `44-strip-base.sh` still
+occupies bytes in the layer below it — OCI records a deletion as a *whiteout*,
+not as reclaimed space. The step therefore re-derives the layers from the
+merged filesystem:
+
+```text
+ podman save  →  sudo podman load        (rootless build → root storage, where
+                                          rpm-ostree can see it)
+        ▼
+ rpm-ostree compose build-chunked-oci --bootc --format-version=2
+        ▼
+ bootc container lint                     re-linted after the rewrite
+        ▼
+ sudo podman save  →  podman load         back to rootless storage
+        ▼
+ re-tag every tag the push step expects
+```
+
+That is what turns the removals into a smaller download: **1357.2 MiB → 963.8
+MiB, −29%**, with no silent fallback — if the rechunk fails, the job fails.
+
+> **Changed, 2026-12-06:** `build_push` used to declare no `needs: lint`, so the
+> jobs ran concurrently and a red lint job did not stop an image from being
+> pushed. It now gates on `lint`. The rationale for leaving it open was that
+> `preflight` also ran on every commit through a git hook — and then the hooks
+> were made opt-in, which removed that safety net and left nothing checking
+> before a push. `preflight` is offline and takes seconds, so the gate is nearly
+> free.
+
+---
+
+## What's in the image
+
+### The published image
+
+| Image | Base | Target hardware |
+| --- | --- | --- |
+| `ghcr.io/mshnwq/nixbootc` | `fedora-bootc:45` | AMD / Intel graphics |
+
+Tags: `latest`, a `YYYYMMDD` datestamp, and the 7-character commit SHA.
+
+One image is published now, not two. NVIDIA was dropped deliberately: the proprietary driver's
+`modprobe.d` file was the only thing keeping `nouveau` off this machine's MX250, and without it
+`nouveau` binds a GP108M that answers every MMIO read with zero and oopses on suspend. The
+image blacklists `nouveau` instead — see `MIGRATION.md`. The CI matrix therefore builds a single
+variant, and the `-nvidia` package above is left where the Bazzite line ended.
+
+The build needs a Fedora 44 (or newer) base — `cliphist` is pulled from Fedora proper,
+which only ships it from F44 on. No third-party COPRs are enabled.
+
+### Added on top of the base
+
+> The inventory in this subsection is **the Bazzite image's** and is kept for the `bazzite`
+> branch. On `main`: SDDM is replaced by greetd + tuigreet, the Qt/KDE stack and the GTK
+> audio/Bluetooth GUIs are archived, virtualization moved to user-space Nix, and fonts come from
+> Nix except the colour emoji font. `IMAGES.md` is the current inventory.
+
+**Wayland / Hyprland support**
+`brightnessctl`, `wl-clipboard`, `cliphist`, `ydotool`, `pavucontrol`, `blueman`, `lxpolkit`,
+FontAwesome 6 + Powerline fonts, and a `Hyprland (NixGL)` session entry.
+
+**Qt / KDE theming** — `qt5ct`, Kvantum (+ Qt5 backend and themes), `gwenview`, `keepassxc`,
+`kde-partitionmanager`, `filezilla`.
+
+**SDDM** — installed with the Qt 6 runtime it needs (`qtdeclarative`, `qtmultimedia`, `qt5compat`,
+`qtwayland`, `qtsvg`), NumLock on at boot, and Nix build users (UID ≥ 30000) hidden from the greeter.
+
+**Virtualization** — `libvirt` + KVM, `virt-install`, `virt-viewer`, `virt-top`, `guestfs-tools`,
+`python3-libguestfs`, `nmap-ncat`.
+
+**Shell & dotfiles** — `zsh`, `stow`, `chrony`.
+
+### System tuning applied at build time
+
+| Change | Why |
+| --- | --- |
+| `NetworkManager-wait-online` disabled | Removes a multi-second stall from every boot |
+| `systemd-udev-settle` masked | Legacy sync point that serializes device probing |
+| `plymouth-quit-wait` disabled | Boot no longer blocks on the splash handoff |
+| `DefaultTimeout{Start,Stop}Sec=10s` | Failing units stop holding boot/shutdown hostage |
+| Journal capped at 100M / 50M runtime | Smaller journal, faster startup |
+| `RuntimeDirectorySize=4G` | Stops rootless Podman from filling `/run/user/$UID` |
+| `LLMNR=no` | Closes port 5355 |
+| Wi-Fi backend → `wpa_supplicant` | Replaces `iwd`; more reliable on this hardware |
+| `%wheel NOPASSWD: ALL` | Passwordless sudo — see [the note below](#a-note-on-passwordless-sudo) |
+| Determinate Nix installer staged in `/nix` | Creating `/nix` at build time avoids a kernel rebuild + extra reboot after install |
+
+#### A note on passwordless sudo
+
+The image ships `/etc/sudoers.d/wheel-nopasswd`, which grants every member of `wheel` full root
+**without a password prompt**. This is a deliberate single-user-laptop tradeoff. If you rebase onto this
+image, know that any process running as your user can become root silently. To opt out after installing:
+
+```bash
+sudo rm /etc/sudoers.d/wheel-nopasswd   # reverts on the next image update
+```
+
+To opt out permanently, fork this repo and delete `system_files/etc/sudoers.d/wheel-nopasswd`.
+
+---
+
+## Installation
+
+### Rebasing an existing Fedora Atomic system
+
+From any bootc-based system (Bazzite, Bluefin, Aurora, Silverblue, Kinoite):
+
+```bash
+sudo bootc switch ghcr.io/mshnwq/nixbootc:latest
+sudo systemctl reboot
+```
+
+On an older `rpm-ostree` system that predates `bootc`:
+
+```bash
+sudo rpm-ostree rebase ostree-unverified-registry:ghcr.io/mshnwq/nixbootc:latest
+sudo systemctl reboot
+# then, once booted into the image:
+sudo bootc switch ghcr.io/mshnwq/nixbootc:latest
+```
+
+### Pinning to a known-good build
+
+Tags are immutable per build, so you can pin a specific day or commit instead of tracking `latest`:
+
+```bash
+sudo bootc switch ghcr.io/mshnwq/nixbootc:20260906
+```
+
+### Rolling back
+
+```bash
+sudo bootc rollback && sudo systemctl reboot
+```
+
+The previous deployment is always kept. If a build breaks your machine, this is the entire recovery
+procedure.
+
+---
+
+## Post-install setup
+
+The image ships custom [`just`](https://just.systems/) recipes in
+`/usr/share/ublue-os/just/60-custom.just`. Run `ujust` with no arguments to list everything available.
+Run these in order on a fresh install:
+
+```bash
+ujust install-custom-flatpaks   # 1. sync Flatpaks: install my list, remove Bazzite's defaults
+ujust install-nix               # 2. install Determinate Nix in ostree mode (persists across upgrades)
+ujust install-dotfiles          # 3. clone github.com/Mshnwq/dotfiles → ~/Documents/.dotfiles, then stow
+ujust install-home-manager      # 4. nix run home-manager -- switch (brings in Hyprland itself, and themes it)
+```
+
+Reboot and pick **Hyprland (NixGL)** at the greeter — tuigreet, with NumLock already on.
+
+### Optional recipes
+
+```bash
+ujust install-cpu-governor                             # build + install auto-cpufreq from source
+ujust set-static-ip 192.168.1.50/24 192.168.1.1        # optional 3rd arg: DNS (default 8.8.8.8,1.1.1.1)
+```
+
+### What `install-nix` configures
+
+Determinate Nix is installed in **ostree mode** with state under `/var/lib/nix`, so it survives image
+upgrades. It is preconfigured with `trusted-users = root @wheel`, XDG base directories, and binary caches
+for `devenv`, `hyprland`, `yazi` and `nix-community` — so Hyprland is fetched prebuilt rather than
+compiled locally, and `sops-install-secrets` comes from `nix-community` rather than being rebuilt.
+
+#### Adding a cache later — the list does not re-apply itself
+
+The installer writes those settings **once**, into `/etc/nix/nix.custom.conf`.
+`/etc/nix/nix.conf` is Determinate's own file, says "do not modify", and
+`!include`s the custom one — so the custom file is the right place, but nothing
+syncs it afterwards. Adding a substituter to the `install-nix` recipe therefore
+has **no effect on a machine that is already installed**, and the symptom is a
+cache that silently never hits: builds that should have been downloads.
+
+It happened: `yazi` and `nix-community` were added to the recipe after this
+machine was installed, and its `nix.custom.conf` still listed only `devenv` and
+`hyprland` months later.
+
+To bring an installed machine back in step, edit the two lines in place and
+restart the daemon — do not re-run `install-nix`, which runs the installer
+again:
+
+```bash
+sudoedit /etc/nix/nix.custom.conf     # extra-substituters, extra-trusted-public-keys
+sudo systemctl restart nix-daemon
+nix config show | grep -E '^(substituters|trusted-public-keys)'
+```
+
+Copy the values from the `install-nix` recipe rather than retyping them: a
+mistyped public key is indistinguishable from a cache that has nothing for you.
+The same list also lives in the dotfiles' home-manager `flake.nix` `nixConfig`,
+because Nix only offers the **top-level** flake's `nixConfig` for acceptance —
+a cache declared by a transitive input is never configured. Three places,
+`/etc/nix/nix.custom.conf`, the recipe, and that `nixConfig`, all have to agree.
+
+### Flatpak policy
+
+`install-custom-flatpaks` is declarative and idempotent: it adds Flathub as a system remote, drops the
+Fedora remotes, then reconciles against two lists baked into the image.
+
+- **Installed** — `/etc/ublue-os/custom-flatpaks-install.list`
+  Wine, Warehouse, qBittorrent, Flatseal, DistroShelf, OBS Studio, KTailctl, Telegram, FreeRDP, Kdenlive
+- **Removed** — `/etc/ublue-os/custom-flatpaks-uninstall.list`
+  Bazzite/Kinoite defaults I don't use (KCalc, Okular, Elisa, KMines, Kolourpaint, …). Apps whose Kvantum
+  theming breaks under Flatpak (Gwenview) are installed as layered RPMs instead.
+
+Edit those lists under `system_files/etc/ublue-os/` and rerun the recipe after the next image update.
+
+---
+
+## Day-two operations
+
+```bash
+bootc status                 # current image, digest, and staged deployment
+sudo bootc upgrade           # pull the newest image (staged for next boot)
+sudo bootc rollback          # boot the previous deployment instead
+rpm-ostree status            # show any locally layered packages
+ujust                        # list every available recipe
+```
+
+Builds run on every push to `main` and on pull requests. Because the base image (`bazzite:stable`) moves
+independently of this repo, an occasional manual **Run workflow** from the Actions tab is what pulls in
+upstream Fedora and Bazzite updates.
+
+---
+
+## Building locally
+
+### Verifying before you push
+
+Three tiers, cheapest first. Each catches a different class of failure, so run
+them in order and stop paying as soon as one fails.
+
+| Tier | Command | Cost | Catches |
+| --- | --- | --- | --- |
+| 1 | `preflight` | instant, offline | bad shell, broken sudoers/just/flatpak lists, layout drift, invalid workflow YAML |
+| 1b | `preflight --packages` | ~50 KB | a package that doesn't exist in the target Fedora release |
+| 2 | `test-packages` | ~100 MB | dependency conflicts and unsatisfiable requires |
+| 3 | `build-os` | ~5.7 GB first run | everything else: `system_files`, systemd units, `bootc container lint` |
+| 4 | `build-vm` | ~15 GB disk | does it actually **boot**: greeter, session, hardware |
+| — | `try-os` | tiers 1 + 4 | the chain: check, build, and boot it, in one command |
+
+```bash
+preflight                    # always run this
+preflight --packages         # before a Fedora release bump
+test-packages                # when you add or change packages
+build-os                     # before a push you actually care about
+
+try-os                       # check it, build it, boot it in a VM
+try-os --fast                # check it and build it, no VM
+try-os --reuse               # boot the last image again, no rebuild
+```
+
+`try-os` is the "try it before I push" path. It runs `preflight`, then hands
+off to `build-vm --run`, which builds the image and boots it. It deliberately
+does **not** run `build-os` first: `build-vm` has to build as root (see below),
+so a rootless `build-os` beforehand would build the same image twice and pay
+for the base layer in both stores. Use `--fast` when the question is only
+whether the image builds, and `--reuse` to re-boot what you already built.
+
+It also refuses to start a VM build with under 15 GiB free, rather than
+discovering that two thirds of the way in.
+
+Tier 1 runs automatically on every commit via the `preflight` git hook, and CI
+runs the *same* `tools/preflight.sh`, so local and CI cannot drift.
+
+**Why the tiers exist.** The two failures that have actually broken this repo
+were a COPR that stopped publishing for stable Fedora, and `cliphist` not
+existing on F43 — both caught by tier 1b for ~50 KB, versus ~5.7 GB to discover
+them from a real build. Tier 3 is the only one that proves the image builds, but
+it's the one you want to run least often.
+
+Tier 3's first run pulls the full base; **after that, rebuilds are cheap** —
+podman reuses the base and only your single `RUN` layer is rebuilt. Don't
+`podman system reset` unless you mean to pay that cost again. If you only want
+to validate the build scripts, `OS_SOURCE_SUFFIX="" build-os` uses the smaller
+non-NVIDIA base (5.11 GB vs 5.71 GB).
+
+### Booting it in a VM
+
+Tier 4: turn the image into something bootable, via
+[bootc-image-builder](https://github.com/osbuild/bootc-image-builder).
+
+```bash
+build-vm                 # qcow2 — boots straight in a VM (what you usually want)
+build-vm --run           # ...and launch it via virt-install
+build-vm --type iso      # Anaconda installer ISO
+```
+
+**Prefer qcow2 over ISO for "does it work".** A qcow2 boots directly with no
+install flow and no kickstart; an ISO makes you sit through Anaconda first. Use
+the ISO only when you specifically want to test *installation*, or to write real
+hardware media.
+
+Artefacts land in `output/` (gitignored). The script prints the exact
+`virt-install` line to boot them, and the `virsh` lines to clean up after.
+
+Two things this script handles that trip people up:
+
+- **BIB must run as root, and root podman has a different image store than your
+  rootless `build-os`.** So `build-vm` deliberately builds with `sudo podman
+  build`, keeping the image and BIB in one store. The cost is that the VM image
+  is a separate copy from anything `build-os` made — budget ~15 GB free.
+- **It defaults to the non-NVIDIA base.** A VM has no NVIDIA GPU, so the driver
+  only adds ~600 MB and boot risk. The build scripts are variant-independent, so
+  this still validates them. Set `OS_SOURCE_SUFFIX=-nvidia` to test that variant
+  specifically.
+
+### Building the image
+
+Requires `podman` (already on any Universal Blue system).
+
+Inside the devenv shell, `build-os` wraps the same command CI runs. Every knob is
+an env var, so the hook, CI and a manual run stay one command:
+
+```bash
+build-os                              # fedora-bootc:45 → localhost/mshnwq-os:local
+OS_SOURCE_TAG=44 build-os             # a different Fedora release
+OS_IMAGE_TAG=mshnwq-os:test build-os  # name the result
+build-os --no-cache                   # extra args pass through to podman
+```
+
+| Variable | Default |
+| --- | --- |
+| `OS_SOURCE_IMAGE` | *(unset — Containerfile decides: `fedora-bootc`)* |
+| `OS_SOURCE_SUFFIX` | *(unset — Containerfile decides: empty)* |
+| `OS_SOURCE_TAG` | *(unset — Containerfile decides: `45`)* |
+| `OS_IMAGE_TAG` | `mshnwq-os:local` |
+
+Unset is not the same as empty here: `build-os` passes `--build-arg` only for
+variables that are actually set, so leaving one alone keeps the `Containerfile`'s
+default rather than overriding it with a blank.
+
+`lint-os` runs shellcheck over `build_files/` — the same check CI runs.
+
+Or drive podman directly:
+
+```bash
+# Default: quay.io/fedora/fedora-bootc:45
+podman build -t nixbootc .
+
+# A different Fedora release
+podman build --build-arg SOURCE_TAG=44 -t nixbootc:f44 .
+
+# A different base entirely -- the registry is an ARG too
+podman build \
+  --build-arg SOURCE_REGISTRY=ghcr.io/ublue-os \
+  --build-arg SOURCE_IMAGE=base-main \
+  --build-arg SOURCE_TAG=latest \
+  -t nixbootc:base-main .
+```
+
+### Build arguments
+
+| Arg | Default | Notes |
+| --- | --- | --- |
+| `SOURCE_REGISTRY` | `quay.io/fedora` | An `ARG` because this base does not live under `ghcr.io/ublue-os` |
+| `SOURCE_IMAGE` | `fedora-bootc` | |
+| `SOURCE_SUFFIX` | *(empty)* | `fedora-bootc` publishes no `-nvidia*` variants; a suffix here fails at the pull |
+| `SOURCE_TAG` | `45` | Fedora release |
+
+These are the `Containerfile`'s own defaults, which is the only place they are
+defined — `build-os` passes a `--build-arg` only when the matching `OS_*` env var
+is set, precisely so a branch that changes its base is not silently rebuilt
+against a wrapper script's idea of it.
+
+The build ends with `bootc container lint`, so a structurally invalid image fails locally exactly the way
+it would in CI.
+
+### Testing in a VM
+
+`disk_config/` holds [bootc-image-builder](https://github.com/osbuild/bootc-image-builder) configs for
+producing a `qcow2` or an Anaconda ISO:
+
+- `disk.toml` — 25 GiB root partition
+- `iso-full.toml` / `iso-minimal.toml` — Anaconda installer module sets, with a kickstart `%post` that
+  rebases the freshly installed system onto this image
+
+```bash
+sudo podman run --rm -it --privileged \
+  --security-opt label=type:unconfined_t \
+  -v ./disk_config/disk.toml:/config.toml:ro \
+  -v ./output:/output \
+  -v /var/lib/containers/storage:/var/lib/containers/storage \
+  quay.io/centos-bootc/bootc-image-builder:latest \
+  --type qcow2 --config /config.toml \
+  ghcr.io/mshnwq/nixbootc:latest
+```
+
+---
+
+## The scripts
+
+Everything in `tools/` is a plain shell script that runs standalone. The
+devenv shell exposes each one under a shorter name, and CI calls the *same*
+files, so there is no second implementation to drift.
+
+| Command | File | What it is for |
+| --- | --- | --- |
+| `preflight` | `tools/preflight.sh` | Offline checks: shellcheck over `build_files/` and `tools/`, layout drift, sudoers/just/flatpak list sanity, workflow YAML. `--packages` also resolves every package name against the target Fedora release. Runs on every commit via a git hook, and as CI's `lint` job. |
+| `test-packages` | `tools/test-packages.sh` | Resolves the full package set in a container to catch conflicts and unsatisfiable requires without a real build. |
+| `build-os` | *devenv script* | Wraps the `podman build` CI runs. Env vars (`OS_SOURCE_IMAGE`, `OS_SOURCE_SUFFIX`, `OS_SOURCE_TAG`, `OS_IMAGE_TAG`) are the only knobs, so the hook, CI and a manual run stay one command. |
+| `lint-os` | *devenv script* | shellcheck over `build_files/` on its own. |
+| `build-vm` | `tools/build-vm.sh` | bootc-image-builder: image → bootable `qcow2` (default), `raw`, or an Anaconda `iso`. `--run` also boots it via `virt-install`; `--no-build` reuses what is in root storage. |
+| `try-os` | `tools/try-it.sh` | The chain: `preflight`, then build and boot a VM. `--fast` stops after the build, `--reuse` skips it. |
+| — | `tools/rechunk-measure.sh` | Measures what rechunking actually reclaims, published vs rechunked, so a size claim in `IMAGES.md` is a number and not a guess. |
+
+Two things about `build-vm` that trip people up, worth repeating because they
+are not obvious from the output:
+
+- **It builds with `sudo podman` on purpose.** bootc-image-builder runs as
+  root, and root podman has a different image store than your rootless
+  `build-os`. Keeping the build and BIB in one store is why; the cost is that
+  the VM image is a separate copy, so budget ~15 GiB.
+- **It defaults to the non-NVIDIA base**, because a VM has no NVIDIA GPU and
+  the driver only adds size and boot risk. The build scripts are
+  variant-independent, so this still exercises them. Set
+  `OS_SOURCE_SUFFIX=-nvidia` to test that variant specifically.
+
+And one about the VM you boot: the committed `disk_config/disk.toml` carries
+**no credentials**, deliberately, so a graphical greeter has no account to log
+into. Point `OS_DISK_CONFIG` at a local config that creates a user when you
+need to get past it, and keep that file out of the repo.
+
+---
+
+## Image signing
+
+Every image pushed from `main` is signed with [cosign](https://github.com/sigstore/cosign) using a key
+held in the `SIGNING_SECRET` repository secret. The matching public key is committed as
+[`cosign.pub`](./cosign.pub).
+
+Verify before trusting a pull:
+
+```bash
+cosign verify --key cosign.pub ghcr.io/mshnwq/nixbootc:latest
+```
+
+`cosign.key` is the private half. It is listed in `.gitignore` and must never be committed — rotate it
+immediately if it ever leaves this machine.
+
+---
+
+## Repository layout
+
+```text
+.
+├── Containerfile                 # 3 build args → build.sh → ostree commit → bootc lint
+├── tools/
+│   ├── build-vm.sh               # tier 4: bootable qcow2 / installer ISO
+│   ├── preflight.sh              # tier 1: offline checks (also run by CI)
+│   ├── rechunk-measure.sh        # what rechunking reclaims, measured
+│   ├── test-packages.sh          # tier 2: dnf resolve in a Fedora container
+│   └── try-it.sh                 # check → build → boot it, one command
+├── build_files/                  # what makes this image different from Bazzite
+│   ├── build.sh                  #   orchestrator: runs the stages below in order
+│   ├── 10-packages.sh            #   COPR (build-scoped) + every layered package
+│   ├── 20-system-files.sh        #   installs system_files/, fixes sudoers mode
+│   ├── 30-services.sh            #   systemctl enable/disable/mask
+│   └── 40-nix.sh                 #   stages the Determinate Nix installer
+├── system_files/                 # static config, copied verbatim into the image
+│   ├── etc/                      #   sddm, sudoers, systemd drop-ins, flatpak lists
+│   └── usr/share/                #   wayland session entry, 60-custom.just
+├── disk_config/
+│   ├── disk.toml                 # bootc-image-builder: 25 GiB root
+│   ├── iso-full.toml             # Anaconda ISO, full interactive install
+│   └── iso-minimal.toml          # Anaconda ISO, Storage+Runtime only (no user!)
+├── .github/
+│   ├── workflows/build.yml       # shellcheck → matrix build → GHCR → cosign sign
+│   ├── renovate.json5            # digest-pins GitHub Actions
+│   └── dependabot.yml            # weekly GitHub Actions updates
+├── devenv.nix / devenv.yaml      # dev shell, build-os/lint-os scripts, git hooks
+├── .env.example                  # template for the gitignored .env
+├── cosign.pub                    # public half of the image signing key
+└── artifacthub-repo.yml.disabled # rename to enable ArtifactHub indexing
+```
+
+---
+
+## Development shell
+
+This repo carries a [devenv](https://devenv.sh/) shell with the S3 tooling used to move build artifacts
+around (`stu`, `minio-client`, `rainfrog`, plus an `s3` wrapper bound to `$S3_URL`).
+
+```bash
+cp .env.example .env     # then fill in your S3 credentials
+devenv shell             # or `direnv allow` — an .envrc is committed
+```
+
+`.env` is gitignored; `.env.example` documents the keys it needs
+(`S3_URL`, `S3_REGION`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`).
+
+### Git hooks
+
+The dev shell installs two hooks (via devenv's `git-hooks`, which uses
+[prek](https://github.com/j178/prek)). They install on first `devenv shell`:
+
+| Hook | Stage | Runs when | Cost |
+| --- | --- | --- | --- |
+| `lint-os` | `pre-commit` | `build_files/**.sh` changed | instant |
+| `build-os` | `pre-push` | opted in **and** `Containerfile`, `build_files/` or `system_files/` changed | minutes |
+
+`lint-os` is cheap, so it just runs. The image build is different — it pulls a
+multi-GB base and takes minutes — so it is **opt-in per push**:
+
+```bash
+git push                        # default: no build, push is fast
+OS_BUILD_HOOK=1 git push        # build first, push only if the build succeeds
+```
+
+That default is deliberate. Hooks run under [prek](https://github.com/j178/prek),
+which buffers their output, so an always-on build makes `git push` sit there
+printing nothing — indistinguishable from a hang. When it does run it's marked
+`verbose`, so podman's output streams.
+
+To make it always-on, flip the `OS_BUILD_HOOK` default in `devenv.nix`.
+
+**Escape hatches**, narrowest first:
+
+```bash
+OS_SKIP_BUILD_HOOK=1 git push   # force-skip the build even when opted in
+SKIP=build-os git push          # skip via prek's own mechanism
+git push --no-verify            # skip every hook
+```
+
+The dev shell is only needed for working *on* this repo. Building the image needs nothing but `podman`.
+
+---
+
+## Credits
+
+- [Universal Blue](https://universal-blue.org/) — the image-template this started from
+- [Bazzite](https://bazzite.gg/) — the base image, and the hardware enablement that makes it work
+- [Determinate Systems](https://determinate.systems/) — Nix installer with proper ostree support
+
+Licensed under [Apache 2.0](./LICENSE).

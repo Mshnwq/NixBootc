@@ -1,0 +1,20 @@
+# /dev/uinput for user-space input injection.
+#
+# The kernel creates it root:root 0600, so anything writing synthetic input --
+# ydotool, wtype, kmonad -- otherwise needs root. The image used to ship
+# ydotool and the dotfiles launched its daemon with `sudo --background`: an
+# unsupervised root process, started from a user session, with no restart
+# semantics. ydotool now comes from Nix and runs as a home-manager user unit,
+# which needs this node to be writable by the user instead.
+#
+# static_node= is the part that is easy to miss: it applies these permissions
+# to the node the module creates when it loads, which is why it works without
+# a device ever being plugged in. modules-load.d/uinput.conf loads the module.
+#
+# SECURITY. This grants the `input` group the ability to inject keystrokes and
+# pointer events. That is a real capability, and it is also strictly less than
+# what the group already had: `input` carries read access to
+# /dev/input/event*, which is raw keystroke CAPTURE. A group that can already
+# log every key is not meaningfully constrained by being unable to send them.
+# Removing the user from `input` is the lever if that trade is unwanted.
+KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", GROUP="input", MODE="0660"
