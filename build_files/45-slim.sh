@@ -90,3 +90,62 @@ if rpm -q iwlwifi-mld-firmware >/dev/null 2>&1; then
   fi
   echo "iwlwifi-mld: ${quz} QuZ-a0-hr-b0 files intact"
 fi
+
+# ---------------------------------------------------------------------------
+# Firmware for Intel WiFi cards this machine does not have -- 59.6 MiB.
+#
+# The companion to the iwlwifi-mld block above, and a narrower cut. That one
+# deleted a package whose every file was for another driver back-end. This one
+# deletes most of the package the card DOES use: iwlwifi-mvm-firmware is
+# 62.7 MiB covering every iwlmvm-era Intel card, of which this machine's family
+# is 14 files and 3.0 MiB.
+#
+#   $ dmesg | grep 'loaded firmware'
+#   iwlwifi 0000:00:14.3: loaded firmware version 77.3cda2a2c.0 \
+#       QuZ-a0-hr-b0-77.ucode op_mode iwlmvm
+#
+# KEEP THE WHOLE FAMILY, not just -77. iwlwifi asks for the highest API
+# revision its driver supports and walks downward until a file answers, so a
+# kernel update can request -78 or fall back to -73. All seven revisions are
+# 3.0 MiB together; keeping one to save 2.5 MiB would be a bad trade against
+# a kernel bump taking WiFi out.
+#
+# Checked before writing: every non-.ucode file in this package is a .pnvm for
+# another family (bz, gl, ma, so, ty), so there is no shared or generic blob
+# that the QuZ path needs. The match is on basename, which covers both the real
+# files in /usr/lib/firmware/intel/iwlwifi/ and the compat symlinks beside them.
+if rpm -q iwlwifi-mvm-firmware >/dev/null 2>&1; then
+  mapfile -t mvm_drop < <(rpm -ql iwlwifi-mvm-firmware |
+    grep '^/usr/lib/firmware/' | grep -v 'QuZ-a0-hr-b0')
+  mvm_before=0
+  for f in "${mvm_drop[@]}"; do
+    if [[ -f $f && ! -L $f ]]; then
+      mvm_before=$(( mvm_before + $(stat -c %s -- "$f") ))
+    fi
+  done
+  mvm_removed=0
+  for f in "${mvm_drop[@]}"; do
+    if [[ -e $f || -L $f ]]; then
+      rm -f -- "$f"
+      mvm_removed=$(( mvm_removed + 1 ))
+    fi
+  done
+  echo "iwlwifi-mvm: removed ${mvm_removed} files, $(( mvm_before / 1048576 )) MiB (package left installed)"
+
+  # Guards, tighter than the mld block's because this package is load-bearing:
+  # the exact revision the kernel logs must survive, and so must the family.
+  if ! rpm -q iwlwifi-mvm-firmware >/dev/null 2>&1; then
+    echo "45-slim.sh: iwlwifi-mvm-firmware is gone -- this machine has no WiFi firmware" >&2
+    exit 1
+  fi
+  if [[ ! -e /usr/lib/firmware/intel/iwlwifi/iwlwifi-QuZ-a0-hr-b0-77.ucode.xz ]]; then
+    echo "45-slim.sh: the revision this machine loads (QuZ-a0-hr-b0-77) was deleted" >&2
+    exit 1
+  fi
+  quz_left=$(find /usr/lib/firmware -name 'iwlwifi-QuZ-a0-hr-b0-*' | wc -l)
+  if (( quz_left < 7 )); then
+    echo "45-slim.sh: only ${quz_left} QuZ-a0-hr-b0 files left, expected 14 (7 files + 7 symlinks)" >&2
+    exit 1
+  fi
+  echo "iwlwifi-mvm: ${quz_left} QuZ-a0-hr-b0 paths intact, including -77"
+fi

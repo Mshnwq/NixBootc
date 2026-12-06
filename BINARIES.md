@@ -206,14 +206,20 @@ Not everything above was done. What landed:
 | `cliphist`, `brightnessctl`, `ydotool` moved to Nix | `10-packages.sh`, dotfiles `hypr.nix` | −2.6 |
 | `/dev/uinput` rule + module load added | `system_files/usr/lib/{udev/rules.d,modules-load.d}` | +0.002 |
 | `iwlwifi-mld-firmware` payload deleted, package kept | `45-slim.sh` | −30.7 |
+| `iwlwifi-mvm-firmware` pruned to this card's family, package kept | `45-slim.sh` | −59.6 |
 
 The three moved tools are why this section is short: **the audit's own
 conclusion was that package removal has run out.** 31 candidate packages are
 worth ~15 MiB in the compressed image; the firmware pruning in the section
-above is worth ~93 MiB, of which the `iwlwifi-mld` third (30.7 MiB) is now
-done — see "Firmware pruning" in IMAGES.md. The remaining ~60 MiB is the
-non-QuZ half of `iwlwifi-mvm-firmware`, which needs the same treatment and a
-narrower guard.
+above is worth ~93 MiB and is now **done**: both `iwlwifi-mld-firmware` (30.7
+MiB) and the non-QuZ part of `iwlwifi-mvm-firmware` (59.6 MiB) are deleted at
+build time with their packages left installed. See "Firmware pruning" in
+IMAGES.md. `/usr/lib/firmware` went from 183 MiB to 88 MiB.
+
+What is left in firmware is `linux-firmware` (35.6 MiB), which is the catch-all
+for hardware that might be plugged in later — only two of its blobs were
+requested this boot, but pruning it trades "a USB device works" for ~30 MiB.
+That is the next candidate and deliberately not taken.
 
 Groups A, B, D and most of E are therefore still *candidates*, not decisions.
 They are left here rather than removed because each costs a capability for

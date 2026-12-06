@@ -684,9 +684,29 @@ will not come up until the image is rebuilt without that block. It is the same
 trade group 4 made for absent silicon, called out separately because WiFi is the
 one component whose absence is hard to debug from a machine with no network.
 
+**The same cut, applied to `iwlwifi-mvm-firmware` — a further 59.6 MiB.** That
+package is the one this card *does* use, 62.7 MiB covering every iwlmvm-era
+Intel card, of which the QuZ family is 14 paths and 3.0 MiB. The guards are
+tighter for that reason: the exact revision `dmesg` logs (`-77`) must survive,
+and so must at least 7 of the family's paths.
+
+All seven revisions are kept rather than just `-77`, because `iwlwifi` asks for
+the highest API revision its driver supports and walks downward until a file
+answers — a kernel update can request `-78` and fall back. Keeping one file to
+save 2.5 MiB against a kernel bump breaking WiFi is a bad trade.
+
+Checked before writing it: every non-`.ucode` file in the package is a `.pnvm`
+for another family (`bz`, `gl`, `ma`, `so`, `ty`), so no shared blob exists that
+the QuZ path needs. Had there been one, a basename match would have deleted it
+silently and WiFi would have failed on a later cold boot rather than at build
+time.
+
+Together the two blocks take `/usr/lib/firmware` from **183 MiB to 88 MiB** and
+the published image to ~910 MB.
+
 Why firmware is where the remaining size is: it ships as `.xz`, so deleting it
 saves close to 1:1 in the compressed image, where deleting binaries saves about
-a third. 30.7 MiB of firmware is worth more than the 31 remaining package
+a third. These 90 MiB of firmware are worth six times the 31 remaining package
 candidates in `BINARIES.md` combined.
 
 ### What cannot move to Nix, with the reason
