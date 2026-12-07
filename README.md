@@ -316,6 +316,61 @@ dialogs depend on a portal backend arriving from Nix, and `ujust install-cpu-gov
 until its build toolchain is restored or moved into the recipe, since `cpu-power.service`
 replaced auto-cpufreq.
 
+### Waydroid
+
+Android apps, in an LXC container on this kernel. `waydroid` and `waydroid-selinux` 1.6.3, which pull
+in 24 packages and 13 MiB installed (5 MiB to download) — lxc, lxcfs, dnsmasq for the container bridge,
+the libgbinder/python3-gbinder binder bindings, and the python3-dbus/gobject/cairo the session service
+needs.
+
+**Why it is in the image at all**, when the rule here is that everything which can live in Nix does:
+`waydroid container start` has to be root. It brings up a privileged LXC container, mounts binderfs,
+loop-mounts the Android system and vendor images, and builds the `waydroid0` bridge with dnsmasq and
+NAT. There is no per-user mode — no equivalent of `qemu:///session` — so it is a system service by
+construction. That is [the same wall libvirtd hit](#added-on-top-of-the-base): Determinate Nix on a
+bootc host cannot install systemd *system* units, and home-manager manages user units only. The
+Nix-only route would also mean no `waydroid-selinux` policy, and SELinux here is Enforcing.
+
+Nothing is needed kernel-side. Fedora 45 builds in the Rust binder driver
+(`CONFIG_ANDROID_BINDER_IPC_RUST=y`, devices `binder,hwbinder,vndbinder`) and `nodev binder` shows up in
+`/proc/filesystems` on 7.3.8-300.fc45. No DKMS, no kernel argument, no module to load.
+
+Set it up once:
+
+```bash
+ujust setup-waydroid init          # download the Android images (VANILLA or GAPPS)
+ujust setup-waydroid configure     # optional: GAPPS, ARM translation, widevine
+ujust setup-waydroid integration   # optional: one window per app
+ujust setup-waydroid reset         # start over
+```
+
+**The container service is disabled, and starts on demand.** The RPM's unit is
+`WantedBy=multi-user.target`, so the preset would run a privileged container, a dnsmasq and a NAT bridge
+on every boot of a machine that may never open an Android app. `30-services.sh` disables it — but
+*disables*, never masks, and the distinction is the whole trick: the RPM ships
+`/usr/share/dbus-1/system-services/id.waydro.Container.service` naming
+`SystemdService=waydroid-container.service`, so opening Waydroid reaches `ContainerManager.Start` on the
+system bus and D-Bus activation starts the unit. Masking it would break that and leave Waydroid unable
+to start at all.
+
+Stopping is the part D-Bus does not give you — `waydroid session stop` ends the Android session but
+leaves the root container process up. So
+`system_files/usr/share/polkit-1/rules.d/50-waydroid-container.rules` lets `wheel` run plain
+`systemctl stop|restart|start waydroid-container.service` with no prompt, scoped to that one unit and
+those three verbs. On *this* image that grants nothing new, since `wheel` already has passwordless
+sudo; it exists so a GUI launcher need not shell out to `sudo`.
+
+**One known bug, before you rely on it:** the Rust binder driver has an ENOSPC defect
+([waydroid#2422](https://github.com/waydroid/waydroid/issues/2422), still open) where transfers over
+roughly 1 MB fail and take the container down. Reported against Arch kernels so far and not confirmed
+here, but it is the first thing to suspect if large downloads inside Android die.
+
+Four Bazzite pieces are deliberately **not** ported: the cage-based `waydroid-launcher` and
+`waydroid-choose-gpu` (Steam Deck/gamescope), the NVIDIA stack swap, and the waydroid-helper AppImage.
+Two more are held back until something actually fails — deleting `lxc.apparmor.profile = unconfined`
+from the container config (Fedora has no AppArmor) and patching `waydroid-net.sh` away from
+nft/ip6tables-legacy.
+
 ### The tailnet MTU clamp
 
 `system_files/usr/lib/systemd/system/tailscaled.service.d/10-mtu.conf` sets
@@ -371,6 +426,7 @@ prefix does mean unsupported, so if slow or truncated tailnet transfers ever ret
 | `tailscaled` enabled | Mesh VPN daemon; needs `sudo tailscale up` once per machine |
 | `tailscale0` MTU → 1200 | Works around 1280-MTU Tailscale proxy pods in the k3s cluster — [why](#the-tailnet-mtu-clamp) |
 | `bootc-fetch-apply-updates` disabled | No unannounced update-and-reboot; see [above](#updates-are-manual-on-purpose) |
+| `waydroid-container` disabled | Started on demand by D-Bus, not at boot — [why](#waydroid) |
 | `%wheel NOPASSWD: ALL` | Passwordless sudo — see [the note below](#a-note-on-passwordless-sudo) |
 | Determinate Nix installer staged in `/nix` | Creating `/nix` at build time avoids a kernel rebuild + extra reboot after install |
 
@@ -456,6 +512,7 @@ Reboot and pick **Hyprland (NixGL)** at the greeter — tuigreet, with NumLock a
 ```bash
 ujust install-cpu-governor                             # build + install auto-cpufreq from source
 ujust set-static-ip 192.168.1.50/24 192.168.1.1        # optional 3rd arg: DNS (default 8.8.8.8,1.1.1.1)
+ujust setup-waydroid init                              # Android apps — see below
 ```
 
 ### What `install-nix` configures

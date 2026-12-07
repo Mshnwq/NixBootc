@@ -195,3 +195,140 @@ install-home-manager profile="" sops="":
 
     echo ":: profile=$HM_PROFILE sops=$ENABLE_SOPS unfree=$NIXPKGS_ALLOW_UNFREE"
     exec "$HM_SH" --option sandbox false
+
+
+# Waydroid one-time setup. ACTION is one of:
+#
+#   init         download the Android images and populate /var/lib/waydroid
+#   configure    GAPPS, ARM translation, widevine -- via waydroid_script
+#   integration  one window per Android app instead of one big one
+#   reset        throw away everything init and configure did
+#
+# Prompted for when omitted and stdin is a terminal. SYSTEM applies to `init`
+# only: VANILLA (the default) or GAPPS.
+#
+# This recipe does NOT enable waydroid-container.service, on purpose. The unit
+# is D-Bus activated (see 30-services.sh), so opening Waydroid starts it and
+# a machine that never opens Waydroid never runs it.
+setup-waydroid ACTION="" SYSTEM="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    action="{{ACTION}}"
+    system="{{SYSTEM}}"
+    interactive=0
+    [ -t 0 ] && [ -t 1 ] && interactive=1
+
+    if [ -z "$action" ] && [ "$interactive" = 1 ]; then
+      echo "  Waydroid setup:"
+      echo "    init         download the Android images -- do this first"
+      echo "    configure    GAPPS / ARM translation / widevine"
+      echo "    integration  one window per Android app"
+      echo "    reset        remove everything and start over"
+      read -r -p "  action: " action || true
+    fi
+
+    case "$action" in
+      init|configure|integration|reset) ;;
+      *)
+        echo "usage: ujust setup-waydroid <init|configure|integration|reset> [VANILLA|GAPPS]" >&2
+        exit 2
+        ;;
+    esac
+
+    if [ "$action" = init ]; then
+      if [ -z "$system" ] && [ "$interactive" = 1 ]; then
+        echo "  VANILLA is plain AOSP. GAPPS builds in the Google apps, and Play then"
+        echo "  needs the device registered before it will sign in."
+        read -r -p "  system [VANILLA/GAPPS] (default VANILLA): " system || true
+      fi
+      system="${system:-VANILLA}"
+      case "$system" in
+        VANILLA|GAPPS) ;;
+        *) echo "system must be VANILLA or GAPPS, got '$system'" >&2; exit 2 ;;
+      esac
+
+      # The OTA URLs are NOT optional. A bare `waydroid init` on Fedora 45
+      # fails with "You must provide 'System OTA' and 'Vendor OTA' URLs".
+      #
+      # -s is passed only for GAPPS: VANILLA is already waydroid's default, so
+      # omitting it avoids depending on that literal being an accepted value.
+      echo ":: downloading the Android images -- this takes a while"
+      if [ "$system" = GAPPS ]; then
+        sudo waydroid init -c https://ota.waydro.id/system -v https://ota.waydro.id/vendor -s GAPPS
+      else
+        sudo waydroid init -c https://ota.waydro.id/system -v https://ota.waydro.id/vendor
+      fi
+
+      # waydroid init writes /var/lib/waydroid as root with no SELinux policy
+      # applied, and SELinux here is Enforcing: without this the container
+      # cannot read its own images. Bazzite does the same.
+      sudo restorecon -R /var/lib/waydroid
+
+      echo
+      echo ":: done. Just open Waydroid -- D-Bus starts the container on demand."
+      echo "   Run it once before 'ujust setup-waydroid configure'."
+
+    elif [ "$action" = configure ]; then
+      for tool in git python3; do
+        command -v "$tool" >/dev/null || {
+          echo "$tool is not in this image, and configure needs it" >&2
+          exit 1
+        }
+      done
+      [ -d /var/lib/waydroid ] || {
+        echo "Waydroid is not initialised -- run \`ujust setup-waydroid init\` first" >&2
+        exit 1
+      }
+
+      # waydroid_script installs the proprietary bits waydroid cannot ship:
+      # GAPPS, libhoudini/libndk ARM translation, widevine DRM. It is
+      # third-party code, fetched now and run as root -- that is inherent to
+      # what it does (it writes into the Android system image), and it is the
+      # same thing Bazzite's recipe does. Pinned to the ublue-os fork, which
+      # is the maintained one.
+      #
+      # NOTE this deliberately differs from Bazzite, whose recipe runs
+      # `sudo pip install -r requirements.txt` after activating the venv.
+      # sudo resets PATH via secure_path, so that installs into the SYSTEM
+      # python, not the venv -- and this image has no python3-pip at all, so
+      # it would simply fail. Instead pip runs from the venv as the user, and
+      # only main.py runs as root, through the venv's interpreter so it can
+      # still import what pip just installed.
+      work=$(mktemp -d)
+      trap 'rm -rf "$work"' EXIT
+      git clone --depth 1 https://github.com/ublue-os/waydroid_script.git "$work/src"
+      python3 -m venv "$work/venv"
+      "$work/venv/bin/pip" install --quiet -r "$work/src/requirements.txt"
+      sudo "$work/venv/bin/python" "$work/src/main.py"
+
+    elif [ "$action" = integration ]; then
+      # Needs a running session: `waydroid prop` talks to the session service,
+      # not to a config file, so this silently does nothing if Android is down.
+      if ! waydroid status 2>/dev/null | grep -qi "session.*RUNNING"; then
+        echo "Waydroid's session is not running -- open Waydroid first, then re-run this" >&2
+        exit 1
+      fi
+      waydroid prop set persist.waydroid.multi_windows true
+      echo ":: multi_windows on -- each Android app gets its own window"
+
+    elif [ "$action" = reset ]; then
+      if [ "$interactive" = 1 ]; then
+        echo "  This deletes /var/lib/waydroid (the downloaded Android images, about"
+        echo "  2 GB) and your Waydroid user data. Apps and their data go with it."
+        read -r -p "  type 'yes' to confirm: " confirm || true
+        [ "$confirm" = yes ] || { echo "  cancelled"; exit 0; }
+      fi
+      # Plain systemctl, no sudo: the polkit rule at
+      # /usr/share/polkit-1/rules.d/50-waydroid-container.rules allows wheel
+      # to stop this one unit. `|| true` because it is fine for it to be down.
+      systemctl stop waydroid-container.service || true
+      sudo rm -rf /var/lib/waydroid
+      rm -rf "$HOME/.local/share/waydroid"
+      # nullglob so a no-match expands to nothing instead of a literal that
+      # rm would then complain about under `set -e`.
+      shopt -s nullglob
+      rm -rf "$HOME"/.local/share/applications/waydroid.*
+      shopt -u nullglob
+      echo ":: reset. 'ujust setup-waydroid init' starts over."
+    fi

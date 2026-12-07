@@ -179,6 +179,43 @@ dnf_install nmap-ncat
 #  qemu-kvm \
 #  virt-top
 
+# Waydroid: Android apps in an LXC container on this kernel. 24 packages,
+# 13 MiB installed, 5 MiB to download -- waydroid and waydroid-selinux
+# (1.6.3-2.fc45), lxc/lxc-libs/lxc-templates/lxcfs, dnsmasq for the container
+# bridge, libgbinder/libglibutil/python3-gbinder for the binder IPC bindings,
+# python3-dbus/python3-gobject/python3-cairo for the session service, and
+# rsync/wget2/unbound-libs/gnutls-dane/hiredis/xxhash-libs/dns-root-data
+# pulled in transitively. Measured with `dnf install --assumeno waydroid`.
+#
+# WHY THIS IS IN THE IMAGE, against the rule the rest of this repo follows:
+# `waydroid container start` has to be root. It brings up a privileged LXC
+# container, mounts binderfs, loop-mounts the Android system and vendor
+# images, and builds the waydroid0 bridge with dnsmasq and NAT. There is no
+# per-user mode -- no equivalent of qemu:///session -- so the daemon is a
+# system service by construction.
+#
+# That is the same wall libvirtd hit in the archived block above: Determinate
+# Nix on a bootc host cannot install systemd SYSTEM units, and home-manager
+# manages user units only. The Nix-only route would mean hand-written root
+# units in /etc and no waydroid-selinux policy -- and SELinux here is
+# Enforcing, so the policy is not optional.
+#
+# The kernel side needs nothing at all. Fedora 45 ships the Rust binder
+# driver built in (CONFIG_ANDROID_BINDER_IPC_RUST=y, devices
+# "binder,hwbinder,vndbinder"), and `grep binder /proc/filesystems` shows
+# `nodev binder` on 7.3.8-300.fc45. No DKMS, no kernel argument, no module to
+# load. The RPM also ships dev-binderfs.mount, which its service Wants=.
+#
+# The service ships DISABLED (30-services.sh) and is started on demand by
+# D-Bus activation, not by hand. `ujust setup-waydroid init` does the
+# one-time image download.
+#
+# KNOWN BUG, worth knowing before you rely on it: the Rust binder driver has
+# an ENOSPC defect -- waydroid/waydroid#2422, still open -- where transfers
+# over roughly 1 MB fail and take the container down. Reported against Arch
+# kernels so far, not confirmed here.
+dnf_install waydroid
+
 # For the greeter. greetd + tuigreet replace SDDM on this variant: a terminal
 # UI instead of a Qt one. tuigreet reads /usr/share/wayland-sessions, so the
 # "Hyprland (NixGL)" entry this image ships stays selectable exactly as before.

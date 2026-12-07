@@ -79,6 +79,22 @@ systemctl enable tailscaled
 # session), and `ujust boost` makes the opt-out a single command.
 systemctl enable cpu-power.service
 
+# Waydroid's container, deliberately off at boot. The RPM's unit is
+# WantedBy=multi-user.target, so the preset would start a privileged LXC
+# container, a dnsmasq and a NAT bridge on every boot of a machine that may
+# never open an Android app. Bazzite disables it too (12-finalize.sh).
+#
+# DISABLE, NOT MASK, and the difference matters here. The RPM ships
+# /usr/share/dbus-1/system-services/id.waydro.Container.service with
+#   Exec=/usr/bin/waydroid -w container start
+#   User=root
+#   SystemdService=waydroid-container.service
+# so `waydroid session start` reaches ContainerManager.Start on the system bus
+# and D-Bus activation starts the unit on demand -- which is exactly the
+# behaviour wanted, and it works while the unit is disabled. Masking it would
+# break activation and leave Waydroid unable to start at all.
+disable_if_present waydroid-container.service
+
 # NO automatic updates. fedora-bootc's preset enables this timer, which on a
 # default install fetches a new image and REBOOTS to it on its own schedule:
 # OnBootSec=1h, then OnUnitInactiveSec=8h with RandomizedDelaySec=2h. On a

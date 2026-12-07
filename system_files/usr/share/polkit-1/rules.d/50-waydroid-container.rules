@@ -1,0 +1,46 @@
+// Let wheel stop and restart Waydroid's container without a password prompt.
+//
+// WHAT THIS IS FOR, because it is narrower than it looks: the container is
+// D-Bus activated. The RPM's id.waydro.Container.service names
+// SystemdService=waydroid-container.service, so `waydroid session start`
+// reaches ContainerManager.Start on the system bus and systemd starts the
+// unit on demand, with no polkit involvement and no rule needed. STARTING
+// Waydroid never touches this file.
+//
+// What D-Bus activation does not give you is the way back down.
+// `waydroid session stop` ends the Android session through
+// ContainerManager.Stop, but the root `waydroid -w container start` process
+// stays up. So "stop everything" and "restart when Android has hung" are
+// real operations with no D-Bus route, and they are what the dotfiles'
+// launcher calls as plain, unprivileged
+//
+//   systemctl stop    waydroid-container.service
+//   systemctl restart waydroid-container.service
+//
+// start is listed as well because systemd's `restart` verb on a stopped unit
+// is authorised as a start.
+//
+// THIS GRANTS NO NEW PRIVILEGE ON THIS IMAGE. /etc/sudoers.d/wheel-nopasswd
+// already gives wheel passwordless root, so anyone this rule applies to could
+// run `sudo systemctl stop waydroid-container.service` already. The rule only
+// removes a polkit prompt from a GUI launcher that should not be shelling out
+// to sudo. On an image without passwordless sudo it WOULD be a real grant --
+// worth knowing if this file is ever copied elsewhere.
+//
+// Scoped deliberately: one unit, three verbs, one group. A rule matching
+// org.freedesktop.systemd1.manage-units without the unit check would hand
+// wheel every unit on the system.
+//
+// Bazzite does this differently -- custom action ids
+// (org.bazzite.policykit.waydroid.container.*) plus a .policy file and three
+// /usr/libexec helper scripts. Same effect, four more files; the systemd
+// action already carries the unit name as a detail, so none of that is
+// needed.
+polkit.addRule(function (action, subject) {
+  if (action.id == "org.freedesktop.systemd1.manage-units" &&
+      action.lookup("unit") == "waydroid-container.service" &&
+      ["start", "stop", "restart"].indexOf(action.lookup("verb")) >= 0 &&
+      subject.isInGroup("wheel")) {
+    return polkit.Result.YES;
+  }
+});
