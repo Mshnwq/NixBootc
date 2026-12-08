@@ -288,4 +288,5 @@ dnf_install iwlwifi-mvm-firmware
 # 279 KiB for the pair. Same class of bug as the qt6-qtwayland note above: a
 # runtime plugin loaded by name, which nothing links, so its absence is
 # silent until the feature is used.
-dnf_install NetworkManager-wifi wireless-regdb
+dnf_install NetworkManager-wifi wireless-regdb tailscale
+# dnf_install NetworkManager-wifi wireless-regdb
