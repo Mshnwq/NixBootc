@@ -29,6 +29,21 @@ systemctl enable greetd
 systemctl unmask wpa_supplicant
 systemctl enable wpa_supplicant
 
+# Tailscale. Enabled, unlike bluetooth below -- the distinction is cost. An
+# idle tailscaled holds no radio and draws no power worth measuring until a
+# node is brought up, and bringing it up is `sudo tailscale up` against state
+# in /var/lib/tailscale that survives image upgrades. Shipping 50.5 MiB of
+# binaries disabled would mean every fresh install has a mesh daemon that does
+# nothing until someone remembers it exists.
+#
+# If a machine was hand-enabled before this line existed, it carries a local
+# symlink in /etc/systemd/system/multi-user.target.wants/ that shadows the
+# image's. `systemctl is-enabled tailscaled` reads "enabled" either way -- even
+# when the symlink target does not exist, because systemd resolves the
+# dependency by unit NAME and finds the packaged unit in /usr/lib. Check what
+# the symlink points at before trusting it.
+systemctl enable tailscaled
+
 # Bluetooth is deliberately NOT enabled here. Turn it on per machine:
 #
 #   sudo systemctl enable --now bluetooth   # every boot

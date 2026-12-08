@@ -261,6 +261,7 @@ FontAwesome 6 + Powerline fonts, and a `Hyprland (NixGL)` session entry.
 | `RuntimeDirectorySize=4G` | Stops rootless Podman from filling `/run/user/$UID` |
 | `LLMNR=no` | Closes port 5355 |
 | Wi-Fi backend → `wpa_supplicant` | Replaces `iwd`; more reliable on this hardware |
+| `tailscaled` enabled | Mesh VPN daemon; needs `sudo tailscale up` once per machine |
 | `%wheel NOPASSWD: ALL` | Passwordless sudo — see [the note below](#a-note-on-passwordless-sudo) |
 | Determinate Nix installer staged in `/nix` | Creating `/nix` at build time avoids a kernel rebuild + extra reboot after install |
 
@@ -329,6 +330,15 @@ ujust install-nix               # 2. install Determinate Nix in ostree mode (per
 ujust install-dotfiles          # 3. clone github.com/Mshnwq/dotfiles → ~/Documents/.dotfiles, then stow
 ujust install-home-manager      # 4. nix run home-manager -- switch (brings in Hyprland itself, and themes it)
 ```
+
+`tailscaled` is already enabled and running. Join the tailnet once per machine:
+
+```bash
+sudo tailscale up
+```
+
+The node identity lands in `/var/lib/tailscale`, which survives image upgrades — so this is a
+first-install step, not a per-upgrade one. KTailctl, installed by step 1, is the GUI for it.
 
 Reboot and pick **Hyprland (NixGL)** at the greeter — tuigreet, with NumLock already on.
 

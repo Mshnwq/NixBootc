@@ -240,6 +240,36 @@ dnf_install thermald
 # Replace iwd with wpa_supplicant (enabled in 30-services.sh)
 dnf_install wpa_supplicant
 
+# Tailscale. 50.5 MiB installed for two binaries -- the second largest single
+# install in this file, behind iwlwifi-mvm-firmware's 62.7 MiB.
+#
+# WHY THE IMAGE AND NOT NIX: tailscaled is a system daemon. It needs
+# CAP_NET_ADMIN to bring up the tailscale0 TUN device, it owns
+# /run/tailscale/tailscaled.sock for the whole machine, and the node identity
+# lives in /var/lib/tailscale so the machine stays logged in across image
+# upgrades. Same wall chrony and libvirtd hit above: Determinate Nix on a bootc
+# host cannot install system units, and home-manager manages user units only.
+#
+# This does NOT break the no-third-party-repos rule at the top of this file.
+# Fedora packages it -- tailscale-1.102.5-1.fc45, from fedora proper, not from
+# pkgs.tailscale.com.
+#
+# Nothing else is needed from this repo. The packaged unit declares
+# StateDirectory/CacheDirectory/RuntimeDirectory, so /var/lib/tailscale,
+# /var/cache/tailscale and /run/tailscale are created on start; its
+# `(iptables or nftables)` dependency is already satisfied by the base's
+# iptables-nft; and it already orders itself After=wpa_supplicant.service,
+# which matters on THIS image specifically, because the line right above
+# chose wpa_supplicant over iwd. See the Fedora bug linked in the unit.
+#
+# Enabled in 30-services.sh. One step per machine that no image can do for
+# you, because it needs an auth key:
+#
+#   sudo tailscale up
+#
+# KTailctl is the GUI and is already in custom-flatpaks-install.list.
+dnf_install tailscale
+
 # --- things the ublue base used to provide -------------------------------
 #
 # fedora-bootc is upstream Fedora's minimal bootable base: no ublue tooling,
@@ -288,5 +318,4 @@ dnf_install iwlwifi-mvm-firmware
 # 279 KiB for the pair. Same class of bug as the qt6-qtwayland note above: a
 # runtime plugin loaded by name, which nothing links, so its absence is
 # silent until the feature is used.
-dnf_install NetworkManager-wifi wireless-regdb tailscale
-# dnf_install NetworkManager-wifi wireless-regdb
+dnf_install NetworkManager-wifi wireless-regdb
