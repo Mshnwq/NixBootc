@@ -7,7 +7,7 @@
 # catalogues contributed by every installed package; dropping them makes
 # applications fall back to English.
 #
-# English only, by decision -- see IMAGES.md. To keep another language, add its
+# English only, by decision. To keep another language, add its
 # directory name to the first case branch below (e.g. `ar|ar_*`).
 #
 # Runs last, after every stage that installs files. `nodocs` in dnf_install

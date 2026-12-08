@@ -17,8 +17,22 @@ container. Rolling back a bad update is a reboot, not a recovery session.
 > now: greetd + tuigreet, no Qt/KDE, GTK apps archived, virtualization and fonts in Nix, and
 > `ujust setup` driving `install-dotfiles → install-nix → install-home-manager`.
 >
-> Read **`IMAGES.md`** for the image-by-image comparison and how 963.8 MiB was reached, and
-> **`SPIKE.md`** for the boot findings and the downstream dotfiles issues.
+> How it got there. Every row below was built and measured in the registry, not projected:
+>
+> | round | installed | pkgs | image |
+> | --- | --- | --- | --- |
+> | the Bazzite-based image it grew out of | — | 690 | 5.945 GB |
+> | `fedora-bootc` instead of the ublue base | 1,863 MB | 690 | 1.930 GB |
+> | Qt/KDE removed, GTK apps archived | 1,103 MB | 456 | 1.603 GB |
+> | `nodocs` + locale strip | ~820 MB | 456 | 1.556 GB |
+> | virtualization archived, five fonts → one | 587 MB | 245 | 1.403 GB |
+>
+> The rest of the way to the figure above came from stripping the base itself
+> (`44-strip-base.sh`), file-level firmware pruning (`45-slim.sh`) and rechunking.
+>
+> **One caveat on the headline, stated plainly:** `bazzite-nvidia:stable` has itself been
+> rechunked since that 5.945 GB was measured — it is now 4.914 GB, and a Bazzite build made
+> today would be ~5.15 GB. Part of the gap is months of upstream progress, not this work.
 
 ---
 
@@ -48,13 +62,6 @@ sizes are the argument:
 | `bazzite-nvidia` | 5.71 GB — the original base |
 | `base-main` | 3.10 GB — ublue's smallest base with `ujust` |
 | `fedora-bootc` | **1.07 GB** — upstream Fedora, no ublue layer |
-
-`CONVO.md`, `REPORT.md`, `MIGRATION.md`, `IMAGES.md` and `SPIKE.md` are that
-work's records and are kept as written. They name branches
-(`spike-fedora-bootc`, `minimal-image`, `minimal-tty`) and packages
-(`bazzite-hyprland-nix*`) that exist in the **predecessor** repo, not this one.
-They are evidence, not instructions — where they state a measurement or a trap,
-it still holds; where they give a command, check the name first.
 
 ---
 
@@ -130,7 +137,7 @@ Everything below is the same either way.
 installed. `dnf remove` also removes reverse dependencies and newly orphaned
 ones, so a one-line removal can cascade — that guard has already turned one
 such cascade (119 packages, including `gtk3`, `Xwayland` and `mesa-dri-drivers`)
-into a failed build instead of an unbootable desktop. See `IMAGES.md`.
+into a failed build instead of an unbootable desktop.
 
 ### How CI works
 
@@ -221,33 +228,92 @@ Tags: `latest`, a `YYYYMMDD` datestamp, and the 7-character commit SHA.
 One image is published now, not two. NVIDIA was dropped deliberately: the proprietary driver's
 `modprobe.d` file was the only thing keeping `nouveau` off this machine's MX250, and without it
 `nouveau` binds a GP108M that answers every MMIO read with zero and oopses on suspend. The
-image blacklists `nouveau` instead — see `MIGRATION.md`. The CI matrix therefore builds a single
-variant, and the `-nvidia` package above is left where the Bazzite line ended.
+image blacklists `nouveau` instead. The CI matrix therefore builds a single variant, and the
+`-nvidia` package above is left where the Bazzite line ended.
+
+What dropping NVIDIA actually broke is worth recording, because the symptom pointed nowhere near
+the cause. The proprietary driver shipped `/usr/lib/modprobe.d/nvidia.conf`, whose first two lines
+were `blacklist nouveau` / `blacklist nova-core` — present precisely for Optimus laptops where the
+NVIDIA card does not drive the panel. With that gone, `nouveau` probed the MX250, every MMIO read
+returned zero, the framebuffer came up as `0 MiB GDDR5`, and probe faulted on an unmapped BAR
+(`gp102_acr_wpr_patch` → `ioread32`), tainting the kernel on **every** boot.
+
+The user-visible symptom was **suspend hard-freezing the machine**: a driver stayed bound to the
+dGPU, but with probe dead halfway it had no working power-management path, so the suspend walk
+faulted with interrupts already off — no console, nothing flushed to the journal, which is why no
+boot held a single suspend record despite the sleep key being pressed. The evidence was destroyed
+by the power-button reset it forced.
+
+`system_files/usr/lib/modprobe.d/10-blacklist-nouveau.conf` restores the two lines. Unbound is the
+correct state: the PCI core then suspends the device generically, with no MMIO at all.
 
 The build needs a Fedora 44 (or newer) base — `cliphist` is pulled from Fedora proper,
 which only ships it from F44 on. No third-party COPRs are enabled.
 
 ### Added on top of the base
 
-> The inventory in this subsection is **the Bazzite image's** and is kept for the `bazzite`
-> branch. On `main`: SDDM is replaced by greetd + tuigreet, the Qt/KDE stack and the GTK
-> audio/Bluetooth GUIs are archived, virtualization moved to user-space Nix, and fonts come from
-> Nix except the colour emoji font. `IMAGES.md` is the current inventory.
+Layered by `build_files/10-packages.sh` and `15-desktop-base.sh`, with `tsflags=nodocs` and
+`install_weak_deps=False`. The desktop itself is **not** here: Hyprland, terminals, editors, icon
+fonts and every Qt application come from Nix and home-manager.
 
-**Wayland / Hyprland support**
-`brightnessctl`, `wl-clipboard`, `cliphist`, `ydotool`, `pavucontrol`, `blueman`, `lxpolkit`,
-FontAwesome 6 + Powerline fonts, and a `Hyprland (NixGL)` session entry.
+**Graphics and session** — `mesa-dri-drivers`, `xorg-x11-server-Xwayland`, `polkit` with
+`lxpolkit` as the authentication agent the session actually uses, and a `Hyprland (NixGL)` entry
+in `/usr/share/wayland-sessions`.
 
-**Qt / KDE theming** — `qt5ct`, Kvantum (+ Qt5 backend and themes), `gwenview`, `keepassxc`,
-`kde-partitionmanager`, `filezilla`.
+**Greeter** — `greetd` + `tuigreet`: a terminal login instead of a Qt one, NumLock on at boot.
+`tuigreet` reads the same session directory, so the Hyprland entry stays selectable.
 
-**SDDM** — installed with the Qt 6 runtime it needs (`qtdeclarative`, `qtmultimedia`, `qt5compat`,
-`qtwayland`, `qtsvg`), NumLock on at boot, and Nix build users (UID ≥ 30000) hidden from the greeter.
+**Audio** — `pipewire` (the daemon itself — nothing else requires it, and without it
+`pipewire-pulse.socket` fails at login), `pipewire-pulseaudio`, `pipewire-alsa`,
+`alsa-plugins-pulseaudio`, `wireplumber`, and `pulseaudio-utils` for the `pactl` the dotfiles'
+volume keys are built on.
 
-**Virtualization** — `libvirt` + KVM, `virt-install`, `virt-viewer`, `virt-top`, `guestfs-tools`,
-`python3-libguestfs`, `nmap-ncat`.
+**Portals** — `xdg-desktop-portal` plus the **GTK** backend. A Flatpak's FileChooser has nothing
+to talk to without a backend, and the Qt backend would drag in a Qt runtime this image
+deliberately dropped.
 
-**Shell & dotfiles** — `zsh`, `stow`, `chrony`.
+**Hardware** — `bluez` (installed, deliberately *not* enabled — see `30-services.sh`), `upower`
+for the bar's battery module, `thermald`, and `wpa_supplicant` as NetworkManager's Wi-Fi backend
+in place of `iwd`.
+
+**Networking** — `tailscale`, with `tailscaled` enabled and `sudo tailscale up` once per machine;
+`nmap-ncat`.
+
+**Tooling the base omits** — `just` and `flatpak` (the `ujust` recipes need both), `git-core`
+(the `install-*` recipes `git clone` *before* Nix exists), `chrony`, `stow`, `zsh`,
+`wl-clipboard`.
+
+**Fonts** — three, not a set: `jetbrains-mono-fonts` (every terminal, bar and launcher config in
+the dotfiles names JetBrainsMono, and on first boot there is no Nix profile to supply it),
+`google-noto-color-emoji-fonts`, and `liberation-sans-fonts`.
+
+#### The Wi-Fi trap, if you deploy this to other hardware
+
+`fedora-bootc` ships ~309 MB of firmware against Fedora's full 620 MB, and
+`iwlwifi-mvm-firmware` is among the omissions — so this laptop's Intel CNVi `[8086:02f0]` booted
+with **no Wi-Fi at all**, on a system with no network left to fix it from. Two further packages
+were needed, and neither arrives transitively: `NetworkManager-wifi` ships the plugin without
+which NetworkManager ignores a Wi-Fi device entirely, and `wireless-regdb` ships the regulatory
+database without which the card may not transmit on any channel. In Fedora both are *Recommends*
+of packages this image does not install — Bazzite got them through its desktop stack.
+
+`iwlwifi-mld-firmware` is the same trap pointing the other way: it serves a driver back-end this
+card never uses, but `iwlwifi-mvm-firmware` **requires it by name**, so removing the package
+takes working Wi-Fi with it. It stays installed with its payload deleted instead.
+
+**Run `lspci -nn` before deploying this image to a different machine.**
+
+#### What the slimming costs
+
+Relative to the Bazzite-based image: no gaming stack, no KDE session, no RPMFusion codecs, no
+plymouth, no distrobox, no Qt applications in the image, no GTK audio/Bluetooth GUIs, no in-image
+virtualization, no man pages, and no non-English translations.
+
+Most of it is recoverable — the archived blocks are commented out in place in `build_files/`,
+each with its measured cost and a restore path. Two consequences worth stating plainly: file
+dialogs depend on a portal backend arriving from Nix, and `ujust install-cpu-governor` fails
+until its build toolchain is restored or moved into the recipe, since `cpu-power.service`
+replaced auto-cpufreq.
 
 ### System tuning applied at build time
 
@@ -596,7 +662,7 @@ files, so there is no second implementation to drift.
 | `lint-os` | *devenv script* | shellcheck over `build_files/` on its own. |
 | `build-vm` | `tools/build-vm.sh` | bootc-image-builder: image → bootable `qcow2` (default), `raw`, or an Anaconda `iso`. `--run` also boots it via `virt-install`; `--no-build` reuses what is in root storage. |
 | `try-os` | `tools/try-it.sh` | The chain: `preflight`, then build and boot a VM. `--fast` stops after the build, `--reuse` skips it. |
-| — | `tools/rechunk-measure.sh` | Measures what rechunking actually reclaims, published vs rechunked, so a size claim in `IMAGES.md` is a number and not a guess. |
+| — | `tools/rechunk-measure.sh` | Measures what rechunking actually reclaims, published vs rechunked, so a size claim in this README is a number and not a guess. |
 
 Two things about `build-vm` that trip people up, worth repeating because they
 are not obvious from the output:
@@ -645,15 +711,20 @@ immediately if it ever leaves this machine.
 │   ├── rechunk-measure.sh        # what rechunking reclaims, measured
 │   ├── test-packages.sh          # tier 2: dnf resolve in a Fedora container
 │   └── try-it.sh                 # check → build → boot it, one command
-├── build_files/                  # what makes this image different from Bazzite
-│   ├── build.sh                  #   orchestrator: runs the stages below in order
-│   ├── 10-packages.sh            #   COPR (build-scoped) + every layered package
+├── build_files/                  # what makes this image different from the base
+│   ├── build.sh                  #   orchestrator: runs the 9 stages below in order
+│   ├── 05-ostree-layout.sh       #   /usr/local and /opt writable, the ostree way
+│   ├── 10-packages.sh            #   every layered package, each with its measurement
+│   ├── 15-desktop-base.sh        #   GL, Xwayland, portal, audio, polkit, one font
 │   ├── 20-system-files.sh        #   installs system_files/, fixes sudoers mode
+│   ├── 25-ujust.sh               #   reimplements ublue's ujust on plain `just`
 │   ├── 30-services.sh            #   systemctl enable/disable/mask
-│   └── 40-nix.sh                 #   stages the Determinate Nix installer
+│   ├── 40-nix.sh                 #   stages the Determinate Nix installer
+│   ├── 44-strip-base.sh          #   removes base packages, with a boot guard
+│   └── 45-slim.sh                #   strips locales + firmware this card cannot load
 ├── system_files/                 # static config, copied verbatim into the image
-│   ├── etc/                      #   sddm, sudoers, systemd drop-ins, flatpak lists
-│   └── usr/share/                #   wayland session entry, 60-custom.just
+│   ├── etc/                      #   greetd, sudoers, systemd drop-ins, flatpak lists
+│   └── usr/                      #   wayland session, ujust, cpu-power, udev, kargs
 ├── disk_config/
 │   ├── disk.toml                 # bootc-image-builder: 25 GiB root
 │   ├── iso-full.toml             # Anaconda ISO, full interactive install

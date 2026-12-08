@@ -26,3 +26,5 @@ disk_config/disk-vm.toml
 
 # Scratch area for saved CI logs etc.
 temp/
+
+.claude/

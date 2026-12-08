@@ -15,7 +15,7 @@
 # does not live under ghcr.io/ublue-os.
 #
 # WHAT THIS GIVES UP: the ujust framework (re-added in 25-ujust.sh) and
-# whatever else ublue layered on. See SPIKE.md.
+# whatever else ublue layered on.
 ARG SOURCE_REGISTRY=quay.io/fedora
 ARG SOURCE_IMAGE=fedora-bootc
 ARG SOURCE_SUFFIX=

@@ -2,7 +2,7 @@
 # Remove packages the fedora-bootc base ships that this machine never uses.
 #
 # Every other stage only ADDS. Until this file existed the build had no removal
-# step at all, so all the slimming in IMAGES.md came from choosing a leaner
+# step at all, so all the slimming up to that point came from a leaner
 # base and not installing things -- nothing was ever subtracted from the base
 # itself. Measured on the booted image: 2.27 GiB installed across 801 packages,
 # of which the six groups below are 569.8 MiB that nothing requires.
@@ -113,8 +113,8 @@ dnf5 remove -y nvidia-gpu-firmware
 #   rpm -qR iwlwifi-mvm-firmware | grep mld
 #     -> iwlwifi-mld-firmware = 20261124-1.fc45
 # so removing mld takes mvm with it and kills WiFi. Checking reverse
-# dependencies before removing is not optional; see SPIKE.md, "Checking
-# firmware is not the same as checking the feature works".
+# dependencies before removing is not optional: checking that firmware is
+# PRESENT is not the same as checking that the feature WORKS.
 dnf5 remove -y \
   atheros-firmware \
   mt7xxx-firmware \
@@ -194,7 +194,7 @@ dnf5 remove -y \
 # ---------------------------------------------------------------------------
 # 6. Base packages with no requirer and no job on this machine -- 7.8 MiB.
 #
-# From the full 765-package audit in BINARIES.md. That audit found 139 leaf
+# From a full 765-package audit of the booted image. It found 139 leaf
 # packages worth 349 MiB and concluded only ~41 MiB of it is genuinely
 # removable, because "nothing requires it" is a statement about the rpm graph
 # and not about whether the system boots: sudo, dbus-broker, systemd-pam,
@@ -217,8 +217,8 @@ dnf5 remove -y \
 # Guard. A removal that cascaded into something load-bearing fails the build
 # here rather than at first boot. iwlwifi-mvm-firmware and NetworkManager-wifi
 # are on this list because a missing WiFi capability has already cost one
-# failed boot and a rollback -- see "Checking firmware is not the same as
-# checking the feature works" in SPIKE.md.
+# failed boot and a rollback: firmware being present is not the same as the
+# feature working.
 required=(
   kernel-core kernel-modules systemd bootc podman
   NetworkManager NetworkManager-wifi wireless-regdb

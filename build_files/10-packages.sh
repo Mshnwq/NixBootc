@@ -48,8 +48,8 @@ dnf_install() {
 # These are icon/glyph fonts for status bars and shell prompts (waybar,
 # starship and the like), which are configured on the Nix side anyway, so the
 # Nix closure should provide them. Uncomment if icons render as boxes.
-# MOVED TO NIX: brightnessctl, cliphist, ydotool. Each was audited in
-# BINARIES.md; the short version:
+# MOVED TO NIX: brightnessctl, cliphist, ydotool. Each was audited before
+# it moved; the short version:
 #
 #   cliphist (2.4 MiB)       ships one binary, /usr/bin/cliphist. No unit, no
 #                            udev rule, no privileges. Nothing justified it
