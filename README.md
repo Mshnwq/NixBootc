@@ -91,7 +91,7 @@ This one splits responsibilities across three layers, each with its own update c
 | --- | --- | --- | --- |
 | **bootc image** (this repo) | Kernel, drivers, greeter, system tunables | No — atomic, versioned, signed | `bootc upgrade` + reboot |
 | **Nix / home-manager** | Hyprland, CLI tooling, dotfiles, user packages | Per-user, declarative | `home-manager switch` |
-| **Flatpak** | GUI applications | Sandboxed, per-app | `just install-custom-flatpaks` |
+| **Flatpak** | GUI apps Nix does not have | Sandboxed, per-app | the dotfiles' `programs/flatpak.nix`, on `home-manager switch` |
 
 The rule of thumb: **if it needs root or a reboot, it lives in the image. Everything else lives in Nix or Flatpak.**
 
@@ -279,7 +279,8 @@ in place of `iwd`.
 **Networking** — `tailscale`, with `tailscaled` enabled and `sudo tailscale up` once per machine;
 `nmap-ncat`.
 
-**Tooling the base omits** — `just` and `flatpak` (the `ujust` recipes need both), `git-core`
+**Tooling the base omits** — `just` (the `ujust` recipes), `flatpak` (no recipe drives it any more,
+but the dotfiles' `programs/flatpak.nix` activation calls `/usr/bin/flatpak` directly), `git-core`
 (the `install-*` recipes `git clone` *before* Nix exists), `chrony`, `stow`, `zsh`,
 `wl-clipboard`.
 
@@ -391,10 +392,9 @@ The image ships custom [`just`](https://just.systems/) recipes in
 Run these in order on a fresh install:
 
 ```bash
-ujust install-custom-flatpaks   # 1. sync Flatpaks: install my list, remove Bazzite's defaults
+ujust install-dotfiles          # 1. clone github.com/Mshnwq/dotfiles → ~/Documents/.dotfiles, then stow
 ujust install-nix               # 2. install Determinate Nix in ostree mode (persists across upgrades)
-ujust install-dotfiles          # 3. clone github.com/Mshnwq/dotfiles → ~/Documents/.dotfiles, then stow
-ujust install-home-manager      # 4. nix run home-manager -- switch (brings in Hyprland itself, and themes it)
+ujust install-home-manager      # 3. nix run home-manager -- switch (brings in Hyprland itself, and themes it)
 ```
 
 `tailscaled` is already enabled and running. Join the tailnet once per machine:
@@ -404,7 +404,8 @@ sudo tailscale up
 ```
 
 The node identity lands in `/var/lib/tailscale`, which survives image upgrades — so this is a
-first-install step, not a per-upgrade one. KTailctl, installed by step 1, is the GUI for it.
+first-install step, not a per-upgrade one. KTailctl is the GUI for it, and is not in the image —
+install it from Nix, or `flatpak install flathub org.fkoehler.KTailctl`.
 
 Reboot and pick **Hyprland (NixGL)** at the greeter — tuigreet, with NumLock already on.
 
@@ -454,16 +455,27 @@ a cache declared by a transitive input is never configured. Three places,
 
 ### Flatpak policy
 
-`install-custom-flatpaks` is declarative and idempotent: it adds Flathub as a system remote, drops the
-Fedora remotes, then reconciles against two lists baked into the image.
+**It moved to the dotfiles.** `ujust install-custom-flatpaks` and the two lists it reconciled against
+(`/etc/ublue-os/custom-flatpaks-{install,uninstall}.list`) are gone from this image. The declarative
+set now lives in the dotfiles' home-manager module `programs/flatpak.nix`, whose `flatpak.apps` option
+does the same job on every `home-manager switch`: add the `flathub` remote, drop the `fedora` and
+`fedora-testing` remotes, install what is listed, and uninstall what a previous switch installed and
+the list no longer names. Apps installed by hand are left alone.
 
-- **Installed** — `/etc/ublue-os/custom-flatpaks-install.list`
-  Wine, Warehouse, qBittorrent, Flatseal, DistroShelf, OBS Studio, KTailctl, Telegram, FreeRDP, Kdenlive
-- **Removed** — `/etc/ublue-os/custom-flatpaks-uninstall.list`
-  Bazzite/Kinoite defaults I don't use (KCalc, Okular, Elisa, KMines, Kolourpaint, …). Apps whose Kvantum
-  theming breaks under Flatpak (Gwenview) are installed as layered RPMs instead.
+That is a straight improvement on the recipe, for two reasons:
 
-Edit those lists under `system_files/etc/ublue-os/` and rerun the recipe after the next image update.
+- **One declaration, not two.** The install list and the home-manager package set were both "the apps
+  I want", maintained separately, and the list was the one that went stale.
+- **It syncs with everything else.** The recipe was a thing you had to remember to re-run after an
+  image update. The module runs whenever the rest of the user config does.
+
+The uninstall list is simply not needed: it existed to undo Bazzite/Kinoite's preinstalled KDE apps
+(KCalc, Okular, Elisa, …), and `fedora-bootc` ships no Flatpaks at all.
+
+`flatpak` itself stays layered into the image, and has to. The module's activation step resolves it
+with `PATH="$PATH:/usr/bin" command -v flatpak` — so the binary must come from the image, not from
+Nix — and these are `--system` installs under `/var/lib/flatpak`, which only the runtime that made
+them can run. Dropping it would leave every installed Flatpak present but dead.
 
 ---
 
@@ -492,7 +504,7 @@ them in order and stop paying as soon as one fails.
 
 | Tier | Command | Cost | Catches |
 | --- | --- | --- | --- |
-| 1 | `preflight` | instant, offline | bad shell, broken sudoers/just/flatpak lists, layout drift, invalid workflow YAML |
+| 1 | `preflight` | instant, offline | bad shell, broken sudoers or justfile, layout drift, invalid workflow YAML |
 | 1b | `preflight --packages` | ~50 KB | a package that doesn't exist in the target Fedora release |
 | 2 | `test-packages` | ~100 MB | dependency conflicts and unsatisfiable requires |
 | 3 | `build-os` | ~5.7 GB first run | everything else: `system_files`, systemd units, `bootc container lint` |
@@ -656,7 +668,7 @@ files, so there is no second implementation to drift.
 
 | Command | File | What it is for |
 | --- | --- | --- |
-| `preflight` | `tools/preflight.sh` | Offline checks: shellcheck over `build_files/` and `tools/`, layout drift, sudoers/just/flatpak list sanity, workflow YAML. `--packages` also resolves every package name against the target Fedora release. Runs on every commit via a git hook, and as CI's `lint` job. |
+| `preflight` | `tools/preflight.sh` | Offline checks: shellcheck over `build_files/` and `tools/`, layout drift, sudoers and justfile sanity, workflow YAML. `--packages` also resolves every package name against the target Fedora release. Runs on every commit via a git hook, and as CI's `lint` job. |
 | `test-packages` | `tools/test-packages.sh` | Resolves the full package set in a container to catch conflicts and unsatisfiable requires without a real build. |
 | `build-os` | *devenv script* | Wraps the `podman build` CI runs. Env vars (`OS_SOURCE_IMAGE`, `OS_SOURCE_SUFFIX`, `OS_SOURCE_TAG`, `OS_IMAGE_TAG`) are the only knobs, so the hook, CI and a manual run stay one command. |
 | `lint-os` | *devenv script* | shellcheck over `build_files/` on its own. |
@@ -723,7 +735,7 @@ immediately if it ever leaves this machine.
 │   ├── 44-strip-base.sh          #   removes base packages, with a boot guard
 │   └── 45-slim.sh                #   strips locales + firmware this card cannot load
 ├── system_files/                 # static config, copied verbatim into the image
-│   ├── etc/                      #   greetd, sudoers, systemd drop-ins, flatpak lists
+│   ├── etc/                      #   greetd, sudoers, systemd drop-ins, Wi-Fi backend
 │   └── usr/                      #   wayland session, ujust, cpu-power, udev, kargs
 ├── disk_config/
 │   ├── disk.toml                 # bootc-image-builder: 25 GiB root

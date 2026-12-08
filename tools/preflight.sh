@@ -119,31 +119,6 @@ if [[ -f $justfile ]]; then
   fi
 fi
 
-# Flatpak lists: malformed IDs silently no-op at install time, so check shape.
-flatpak_re='^[A-Za-z0-9][A-Za-z0-9_.-]*(/[A-Za-z0-9_.*-]+){0,2}$'
-for list in system_files/etc/ublue-os/custom-flatpaks-*.list; do
-  [[ -f $list ]] || continue
-  bad_lines=0
-  while IFS= read -r line; do
-    [[ -z $line ]] && continue
-    [[ $line =~ $flatpak_re ]] || { bad "  malformed flatpak id in ${list##*/}: '$line'"; bad_lines=1; }
-    [[ $line == *[[:space:]] ]] && { bad "  trailing whitespace in ${list##*/}: '$line'"; bad_lines=1; }
-  done < "$list"
-  [[ $bad_lines -eq 0 ]] && ok "${list##*/} ($(grep -c . "$list") entries)"
-done
-
-inst=system_files/etc/ublue-os/custom-flatpaks-install.list
-uninst=system_files/etc/ublue-os/custom-flatpaks-uninstall.list
-if [[ -f $inst && -f $uninst ]]; then
-  # An app in both lists gets installed then immediately removed.
-  both=$(comm -12 <(sed 's|/.*||' "$inst" | sort -u) <(sort -u "$uninst") || true)
-  if [[ -n $both ]]; then
-    bad "app(s) in BOTH install and uninstall lists: $(echo "$both" | tr '\n' ' ')"
-  else
-    ok "install/uninstall lists do not overlap"
-  fi
-fi
-
 # ------------------------------------------------------------------- ci -----
 head1 "CI workflow"
 if command -v python3 >/dev/null; then

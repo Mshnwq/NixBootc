@@ -132,8 +132,7 @@ dnf_install upower
 # kvantum-data, kvantum-qt5, kde-partitionmanager, keepassxc and gwenview.
 # Measured: 560 MB installed across 178 packages, ~252 MB of the compressed
 # layer. They are installed as Flatpaks or from Nix instead, which keeps them
-# out of /usr and out of every image upgrade. The flatpak list already carries
-# KDE apps (kdenlive, KTailctl), so this is the established pattern here.
+# out of /usr and out of every image upgrade.
 #
 # lxpolkit stays: it is GTK, not Qt, and it is the authentication agent the
 # session actually uses -- 15-desktop-base.sh installs polkit for it.
@@ -267,7 +266,8 @@ dnf_install wpa_supplicant
 #
 #   sudo tailscale up
 #
-# KTailctl is the GUI and is already in custom-flatpaks-install.list.
+# KTailctl is the GUI and is not in the image. It is a (currently commented
+# out) entry in the dotfiles' programs/flatpak.nix `flatpak.apps`.
 dnf_install tailscale
 
 # --- things the ublue base used to provide -------------------------------
@@ -277,8 +277,14 @@ dnf_install tailscale
 # actually depends on.
 
 # ujust is reimplemented in system_files/usr/bin/ujust on top of plain `just`;
-# 25-ujust.sh aggregates the recipes. flatpak is required by the
-# install-custom-flatpaks recipe and by the custom-flatpaks-*.list files.
+# 25-ujust.sh aggregates the recipes.
+#
+# flatpak is kept although no recipe drives it any more (install-custom-flatpaks
+# and its lists are gone -- see the NOTE in 60-custom.just). It has to come from
+# the image rather than from Nix: the dotfiles module that replaced the recipe,
+# programs/flatpak.nix, resolves the binary with
+# `PATH="$PATH:/usr/bin" command -v flatpak`, and its --system installs under
+# /var/lib/flatpak are only runnable by the runtime that made them.
 dnf_install just flatpak
 
 # git-core, not git: the `install-dotfiles` and `install-cpu-governor` recipes
