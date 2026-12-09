@@ -276,8 +276,8 @@ deliberately dropped.
 for the bar's battery module, `thermald`, and `wpa_supplicant` as NetworkManager's Wi-Fi backend
 in place of `iwd`.
 
-**Networking** — `tailscale`, with `tailscaled` enabled and `sudo tailscale up` once per machine;
-`nmap-ncat`.
+**Networking** — `tailscale`, with `tailscaled` enabled and `sudo tailscale up` once per machine, plus
+a drop-in clamping the tunnel MTU to 1200 ([why](#the-tailnet-mtu-clamp)); `nmap-ncat`.
 
 **Tooling the base omits** — `just` (the `ujust` recipes), `flatpak` (no recipe drives it any more,
 but the dotfiles' `programs/flatpak.nix` activation calls `/usr/bin/flatpak` directly), `git-core`
@@ -316,6 +316,46 @@ dialogs depend on a portal backend arriving from Nix, and `ujust install-cpu-gov
 until its build toolchain is restored or moved into the recipe, since `cpu-power.service`
 replaced auto-cpufreq.
 
+### The tailnet MTU clamp
+
+`system_files/usr/lib/systemd/system/tailscaled.service.d/10-mtu.conf` sets
+`Environment="TS_DEBUG_MTU=1200"`, taking the tunnel down from tailscale's 1280 default. It is worth
+knowing why, because the obvious diagnosis is the wrong one.
+
+**It is not this machine's network.** `tracepath` reports `pmtu 1500` and DF pings pass at 1472 bytes.
+An earlier round of this blamed the home router and the ISP, and that was a dead end.
+
+**It is the far end.** In the k3s cluster, pod traffic rides the nodes' own Tailscale (flannel backend
+`extension`), so the Tailscale operator's proxy pods — `ts-envoy-ingress-internal-*`,
+`ts-internal-dns-*` — get `eth0` MTU 1280. Those pods then run Tailscale themselves, so their
+`tailscale0` is *also* 1280. A full-size tunnel packet from here is ~1340 bytes and fits through
+neither, so it is dropped in silence. Tailscale does implement PMTU discovery, but it is gated behind
+`TS_DEBUG_ENABLE_PMTUD` and off by default in 1.102.5 — nothing discovers the smaller path, and nothing
+clamps to it.
+
+Measured on 2026-12-09:
+
+```console
+$ tailscale ping --size 1300 internal-gateway    # a proxy pod
+ping "100.107.255.43" timed out
+$ tailscale ping --size 1300 caishen-server      # a host, for contrast
+pong from caishen-server in 45ms
+```
+
+Over HTTPS the loss surfaced as large images truncating at Envoy's ~15s route timeout. At MTU 1200 a
+612 KB image arrives in 2.3–3.9s.
+
+This is the **client-side** workaround and fixes this machine only. The real fix is a `ProxyClass`
+setting `TS_DEBUG_MTU` on the operator's proxy container, which would fix every device at once; that
+lives in the Infrastructure repo, not here.
+
+`TS_DEBUG_MTU` is the only persistent route to it — there is no `tailscaled --mtu` and no
+`tailscale set` equivalent — and it is verified rather than assumed: with the drop-in in place,
+restarting `tailscaled` brings `tailscale0` back at 1200 with a **new interface index**, which proves
+the device was recreated at that MTU rather than inheriting a manual `ip link set`. The `TS_DEBUG_`
+prefix does mean unsupported, so if slow or truncated tailnet transfers ever return, check
+`ip link show tailscale0` before anything else.
+
 ### System tuning applied at build time
 
 | Change | Why |
@@ -329,6 +369,8 @@ replaced auto-cpufreq.
 | `LLMNR=no` | Closes port 5355 |
 | Wi-Fi backend → `wpa_supplicant` | Replaces `iwd`; more reliable on this hardware |
 | `tailscaled` enabled | Mesh VPN daemon; needs `sudo tailscale up` once per machine |
+| `tailscale0` MTU → 1200 | Works around 1280-MTU Tailscale proxy pods in the k3s cluster — [why](#the-tailnet-mtu-clamp) |
+| `bootc-fetch-apply-updates` disabled | No unannounced update-and-reboot; see [above](#updates-are-manual-on-purpose) |
 | `%wheel NOPASSWD: ALL` | Passwordless sudo — see [the note below](#a-note-on-passwordless-sudo) |
 | Determinate Nix installer staged in `/nix` | Creating `/nix` at build time avoids a kernel rebuild + extra reboot after install |
 
@@ -483,15 +525,37 @@ them can run. Dropping it would leave every installed Flatpak present but dead.
 
 ```bash
 bootc status                 # current image, digest, and staged deployment
+bootc upgrade --check        # is there a newer image, without staging it?
 sudo bootc upgrade           # pull the newest image (staged for next boot)
 sudo bootc rollback          # boot the previous deployment instead
 rpm-ostree status            # show any locally layered packages
 ujust                        # list every available recipe
 ```
 
-Builds run on every push to `main` and on pull requests. Because the base image (`bazzite:stable`) moves
+### Updates are manual, on purpose
+
+**There is no automatic update, and no automatic reboot.** `fedora-bootc`'s preset enables
+`bootc-fetch-apply-updates.timer`, which fetches a new image and reboots into it on its own schedule —
+`OnBootSec=1h`, then every 8h with up to 2h of random jitter. On a laptop that is a reboot arriving
+mid-task, at a time nothing told you about. `30-services.sh` disables it at build time, so no
+deployment ever has it armed.
+
+Updating is therefore a thing you do:
+
+```bash
+bootc upgrade --check                      # anything new?
+sudo bootc upgrade && systemctl reboot     # when it actually suits you
+```
+
+If you want the timer back, it is one command — and it is per-machine, so the image still ships it off:
+
+```bash
+sudo systemctl enable --now bootc-fetch-apply-updates.timer
+```
+
+Builds run on every push to `main` and on pull requests. Because the base image (`fedora-bootc`) moves
 independently of this repo, an occasional manual **Run workflow** from the Actions tab is what pulls in
-upstream Fedora and Bazzite updates.
+upstream Fedora updates.
 
 ---
 

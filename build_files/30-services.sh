@@ -79,6 +79,28 @@ systemctl enable tailscaled
 # session), and `ujust boost` makes the opt-out a single command.
 systemctl enable cpu-power.service
 
+# NO automatic updates. fedora-bootc's preset enables this timer, which on a
+# default install fetches a new image and REBOOTS to it on its own schedule:
+# OnBootSec=1h, then OnUnitInactiveSec=8h with RandomizedDelaySec=2h. On a
+# laptop that means the machine can reboot out from under whatever is running,
+# at a time nothing announced -- observed 2026-12-09, armed for 17:56 with no
+# prompt and no warning.
+#
+# Updates stay manual and deliberate:
+#
+#   sudo bootc upgrade && systemctl reboot    # when it suits you
+#   bootc upgrade --check                     # is there anything new?
+#
+# Disabled here rather than only on the machine, because the enablement
+# symlink lives in the image's /etc
+# (/etc/systemd/system/timers.target.wants/), not in /usr. A local
+# `systemctl disable` removes it from the running deployment and ostree's /etc
+# merge does carry that deletion forward -- but it is a local modification
+# standing against an image that still wants the timer on, and the cost of
+# that going wrong is an unannounced reboot. Removing it at build time means
+# no deployment ever has it.
+disable_if_present bootc-fetch-apply-updates.timer
+
 # Boot no longer blocks on the plymouth handoff. fedora-bootc ships no
 # plymouth at all, so on that base this is a no-op.
 disable_if_present plymouth-quit-wait.service
