@@ -296,11 +296,26 @@ setup-waydroid ACTION="" SYSTEM="":
       # only main.py runs as root, through the venv's interpreter so it can
       # still import what pip just installed.
       work=$(mktemp -d)
-      trap 'rm -rf "$work"' EXIT
+
+      # Cleanup goes through sudo, and that is not belt-and-braces: main.py
+      # below runs as ROOT inside this user-owned directory and leaves
+      # root-owned files behind it -- __pycache__/*.pyc at least. A plain
+      # `rm -rf` as the user then fails with "Permission denied" on every one
+      # of them, and under `set -e` that turns a SUCCESSFUL install into a
+      # failed recipe. Observed on 2026-12-09: gapps and libhoudini both
+      # reported "installation finished", and the recipe still exited 1.
+      #
+      # `return 0` so a cleanup that cannot run never rewrites the exit status
+      # of the install itself, which is the thing worth reporting.
+      cleanup() { [ -n "${work:-}" ] && sudo rm -rf "$work"; return 0; }
+      trap cleanup EXIT
+
       git clone --depth 1 https://github.com/ublue-os/waydroid_script.git "$work/src"
       python3 -m venv "$work/venv"
       "$work/venv/bin/pip" install --quiet -r "$work/src/requirements.txt"
-      sudo "$work/venv/bin/python" "$work/src/main.py"
+      # -B keeps the root interpreter from writing the bytecode at all, so the
+      # cleanup above has less to mop up.
+      sudo "$work/venv/bin/python" -B "$work/src/main.py"
 
     elif [ "$action" = integration ]; then
       # Needs a running session: `waydroid prop` talks to the session service,
