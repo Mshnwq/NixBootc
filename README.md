@@ -316,6 +316,31 @@ dialogs depend on a portal backend arriving from Nix, and `ujust install-cpu-gov
 until its build toolchain is restored or moved into the recipe, since `cpu-power.service`
 replaced auto-cpufreq.
 
+**`distrobox` is in that list but is not really a loss**, and it is worth separating from the
+rest. It is POSIX shell scripts — no daemon, no system unit, no setuid, nothing needing root —
+so it comes from Nix as a home-manager package, unlike Waydroid or libvirtd above. Everything
+that *does* need root is still here and verified working (2026-12-10):
+
+| requirement | in the image |
+| --- | --- |
+| `podman` | 6.2.1, with `crun`, `conmon`, `passt`/netavark, `fuse-overlayfs` |
+| `newuidmap` / `newgidmap` | `cap_setuid=ep` / `cap_setgid=ep` — Fedora uses **file capabilities**, not setuid, so `ls -l` showing no `s` bit is correct |
+| `/etc/subuid`, `/etc/subgid` | populated for the primary user |
+| cgroups | v2 (`cgroup2fs`) |
+
+`podman info` reports `Rootless: true`, and `podman unshare cat /proc/self/uid_map` returns two
+mapped ranges — which is the actual proof that rootless namespaces work, rather than merely
+looking configured.
+
+The one rule when adding it from Nix: **do not also install `pkgs.podman`.** The image's podman
+matches `/etc/containers` and the SELinux policy, and two versions sharing one 4 GB graphroot
+only invites migration trouble. Select it by **name**, not by path —
+`container_manager="podman"` in `distrobox.conf`. A path is rejected: `distrobox-create`
+validates against `autodetect|podman|podman-launcher|lilipod|docker` and anything else falls
+through to `printf "Invalid input %s"` (verified in 1.8.2.5, `distrobox-create:541`), and
+`DBX_CONTAINER_MANAGER` feeds the same variable, so it has the same constraint. The bare name is
+safe here because `type -a podman` finds only `/usr/bin/podman`.
+
 ### Waydroid
 
 Android apps, in an LXC container on this kernel. `waydroid` and `waydroid-selinux` 1.6.3, which pull
