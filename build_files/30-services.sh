@@ -79,6 +79,28 @@ systemctl enable tailscaled
 # session), and `ujust boost` makes the opt-out a single command.
 systemctl enable cpu-power.service
 
+# mDNS/DNS-SD off. avahi-daemon was enabled by the base and listening on
+# 0.0.0.0:5353 and [::]:5353, which is a service advertised to every network
+# this laptop joins in exchange for `.local` name resolution nothing here uses.
+# Both the service AND the socket have to go: leaving the socket enabled would
+# let the first lookup socket-activate the daemon straight back.
+#
+# Nothing depends on it -- `systemctl list-dependencies --reverse
+# avahi-daemon.service` reaches only multi-user.target, and no file in this
+# repo mentions avahi or mDNS. Printer or network-share discovery is what you
+# would miss; CUPS browsing and some SMB discovery use it.
+#
+# Note the README already called out LLMNR=no for closing port 5355. This is
+# the same decision, for the port that was still open next to it.
+disable_if_present avahi-daemon.service
+disable_if_present avahi-daemon.socket
+
+# sshd is NOT disabled here, and not left alone either: it gets
+# ConditionVirtualization=vm from
+# system_files/usr/lib/systemd/system/sshd.service.d/10-vm-only.conf, so it
+# runs in a test VM and is skipped on bare metal. The reasoning, and the
+# escape hatch for running it on the laptop anyway, are in that file.
+
 # Waydroid's container, deliberately off at boot. The RPM's unit is
 # WantedBy=multi-user.target, so the preset would start a privileged LXC
 # container, a dnsmasq and a NAT bridge on every boot of a machine that may

@@ -427,6 +427,8 @@ prefix does mean unsupported, so if slow or truncated tailnet transfers ever ret
 | `tailscale0` MTU → 1200 | Works around 1280-MTU Tailscale proxy pods in the k3s cluster — [why](#the-tailnet-mtu-clamp) |
 | `bootc-fetch-apply-updates` disabled | No unannounced update-and-reboot; see [above](#updates-are-manual-on-purpose) |
 | `waydroid-container` disabled | Started on demand by D-Bus, not at boot — [why](#waydroid) |
+| `sshd` restricted to VMs | `ConditionVirtualization=vm` — on for test VMs, skipped on the laptop |
+| `avahi-daemon` + socket disabled | Closes 5353; `.local` discovery is not used here |
 | `%wheel NOPASSWD: ALL` | Passwordless sudo — see [the note below](#a-note-on-passwordless-sudo) |
 | Determinate Nix installer staged in `/nix` | Creating `/nix` at build time avoids a kernel rebuild + extra reboot after install |
 
@@ -441,6 +443,39 @@ sudo rm /etc/sudoers.d/wheel-nopasswd   # reverts on the next image update
 ```
 
 To opt out permanently, fork this repo and delete `system_files/etc/sudoers.d/wheel-nopasswd`.
+
+#### What listens on the network, and what does not guard it
+
+**There is no host firewall, and that was not a decision.** `firewalld` came with the Bazzite
+base; `fedora-bootc` is minimal and does not ship it, and nothing here added it back. It appears
+nowhere in this repo's history. `nftables` and `iptables-nft` are installed as tooling, but
+`nftables.service` is disabled, so no ruleset loads at boot and every base chain is
+`policy accept`. The only rules in the kernel belong to daemons that install their own —
+tailscale's `ts-input`/`ts-forward`/`ts-postrouting`, and waydroid's `inet lxc` table for DHCP,
+DNS and NAT on `waydroid0`. Neither filters LAN or Wi-Fi traffic.
+
+So exposure is whatever binds to a real interface. Audited 2026-12-10:
+
+| port | service | state |
+| --- | --- | --- |
+| `:22` | sshd | **VM only** now — `ConditionVirtualization=vm`, see the tuning table |
+| `:41641` | tailscaled | open, and required |
+| `:5353` | avahi-daemon | **disabled** now, service and socket |
+| `192.168.240.1:53`, `:67` | dnsmasq | bound to `waydroid0` only, never LAN-facing |
+
+The two that changed were the ones worth changing. sshd was enabled by the base with
+`PasswordAuthentication yes` against an account that has a password — and with
+`%wheel NOPASSWD: ALL` above, one guessed password was root. It is still wanted inside a test
+VM, which is the only way into a machine with no desktop yet, so it is conditioned rather than
+disabled. avahi advertised the machine on every network it joined in exchange for `.local`
+resolution nothing here uses.
+
+**Still open as a choice, not an oversight:** no firewall. On a laptop whose only listening
+ports are now tailscale's, the marginal value is small — but joining a hostile network with
+`policy accept` and no filtering is a thin position. Either add `firewalld` back (~2 MB,
+`firewall-cmd`, zone model) or write a static nftables ruleset and enable `nftables.service`,
+which is lighter and more in keeping with this image but must not break tailscale's or
+waydroid's chains.
 
 ---
 
