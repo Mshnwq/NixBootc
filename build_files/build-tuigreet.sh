@@ -24,6 +24,9 @@ dnf_install() {
 
 dnf_install cargo gcc patch rust curl tar gzip
 
+# The cache mount in the Containerfile's tuigreet-build stage.
+export CARGO_HOME=/tmp/cargo
+
 rm -rf /tmp/tuigreet-build
 mkdir -p /tmp/tuigreet-build /out
 

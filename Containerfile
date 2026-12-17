@@ -30,9 +30,11 @@ COPY system_files /system_files
 # Patched tuigreet 0.11.2 (matrix + wallpaper, Fedora only has 0.9.1).
 # Built in a throwaway stage so cargo/rust/gcc never enter the final image.
 # --mount=type=cache keeps the crate downloads across rebuilds.
+# Not under /root: that is a symlink to /var/roothome, which is missing here, and
+# the crun on GitHub's runners fails to create a mount point through it.
 FROM ${SOURCE_REGISTRY}/${SOURCE_IMAGE}${SOURCE_SUFFIX}:${SOURCE_TAG} AS tuigreet-build
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
-    --mount=type=cache,dst=/root/.cargo \
+    --mount=type=cache,dst=/tmp/cargo \
     /ctx/build_files/build-tuigreet.sh
 
 # Compile the small SELinux add-on for greetd -> kmscon -> tuigreet.
