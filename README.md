@@ -14,7 +14,7 @@ container. Rolling back a bad update is a reboot, not a recovery session.
 >
 > Sections below describing a Qt/KDE stack, SDDM, `blueman`/`pavucontrol` or an in-image
 > virtualization stack are **the old image's** and are flagged where they appear. What is true
-> now: greetd + tuigreet, no Qt/KDE, GTK apps archived, virtualization and fonts in Nix, and
+> now: greetd + patched tuigreet in kmscon, no Qt/KDE, GTK apps archived, virtualization and fonts in Nix, and
 > `ujust setup` driving `install-dotfiles → install-nix → install-home-manager`.
 >
 > How it got there. Every row below was built and measured in the registry, not projected:
@@ -260,7 +260,11 @@ fonts and every Qt application come from Nix and home-manager.
 `lxpolkit` as the authentication agent the session actually uses, and a `Hyprland (NixGL)` entry
 in `/usr/share/wayland-sessions`.
 
-**Greeter** — `greetd` + `tuigreet`: a terminal login instead of a Qt one, NumLock on at boot.
+**Greeter** — `greetd` + patched `tuigreet` 0.11.2 inside `kmscon`: a terminal login instead of
+a Qt one. The wrapper draws the pywal wallpaper and matrix rain when
+`/var/lib/greetd-pywal` holds a valid palette and PPM, and fails open to an unprivileged plain
+`tuigreet` on bad input, kmscon/tuigreet failure, `/etc/greetd/no-kmscon`, or the kernel argument
+`greetd.plain`. NumLock works on the kmscon keypad (`numpad:mac`) and on the plain-VT fallback.
 `tuigreet` reads the same session directory, so the Hyprland entry stays selectable.
 
 **Audio** — `pipewire` (the daemon itself — nothing else requires it, and without it
@@ -903,9 +907,12 @@ immediately if it ever leaves this machine.
 │   ├── preflight.sh              # tier 1: offline checks (also run by CI)
 │   ├── rechunk-measure.sh        # what rechunking reclaims, measured
 │   ├── test-packages.sh          # tier 2: dnf resolve in a Fedora container
+│   ├── run-vm.sh                 # boot the built qcow2 on plain qemu, no libvirt
 │   └── try-it.sh                 # check → build → boot it, one command
 ├── build_files/                  # what makes this image different from the base
 │   ├── build.sh                  #   orchestrator: runs the 9 stages below in order
+│   ├── build-tuigreet.sh         #   build-stage tuigreet 0.11.2 + wallpaper patch
+│   ├── build-selinux.sh          #   build-stage greetd → kmscon SELinux add-on
 │   ├── 05-ostree-layout.sh       #   /usr/local and /opt writable, the ostree way
 │   ├── 10-packages.sh            #   every layered package, each with its measurement
 │   ├── 15-desktop-base.sh        #   GL, Xwayland, portal, audio, polkit, one font

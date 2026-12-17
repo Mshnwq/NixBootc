@@ -216,10 +216,16 @@ dnf_install nmap-ncat
 # kernels so far, not confirmed here.
 dnf_install waydroid
 
-# For the greeter. greetd + tuigreet replace SDDM on this variant: a terminal
-# UI instead of a Qt one. tuigreet reads /usr/share/wayland-sessions, so the
-# "Hyprland (NixGL)" entry this image ships stays selectable exactly as before.
-dnf_install greetd tuigreet
+# For the greeter. greetd replaces SDDM on this variant; the terminal greeter
+# is patched tuigreet 0.11.2 built in the Containerfile's tuigreet-build stage
+# (Fedora ships apognu/tuigreet 0.9.1, which has no matrix/wallpaper support).
+# So the Fedora `tuigreet` RPM is deliberately NOT installed here. tuigreet
+# reads /usr/share/wayland-sessions, so the "Hyprland (NixGL)" entry this image
+# ships stays selectable exactly as before.
+# util-linux is explicit because the wrapper's plain fallback drops privileges
+# with /usr/bin/setpriv; it is already in fedora-bootc but the wrapper cannot
+# fail open without it.
+dnf_install greetd util-linux
 
 # en_US.UTF-8. fedora-bootc ships glibc-minimal-langpack, which provides only
 # C, C.utf8 and POSIX and no locale archive at all -- so every shell prints

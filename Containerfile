@@ -27,8 +27,29 @@ FROM scratch AS ctx
 COPY build_files /build_files
 COPY system_files /system_files
 
+# Patched tuigreet 0.11.2 (matrix + wallpaper, Fedora only has 0.9.1).
+# Built in a throwaway stage so cargo/rust/gcc never enter the final image.
+# --mount=type=cache keeps the crate downloads across rebuilds.
+FROM ${SOURCE_REGISTRY}/${SOURCE_IMAGE}${SOURCE_SUFFIX}:${SOURCE_TAG} AS tuigreet-build
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    --mount=type=cache,dst=/root/.cargo \
+    /ctx/build_files/build-tuigreet.sh
+
+# Compile the small SELinux add-on for greetd -> kmscon -> tuigreet.
+# checkpolicy/policycoreutils stay out of the final image; only the .pp is
+# copied in, then loaded into the image store by 20-system-files.sh.
+FROM ${SOURCE_REGISTRY}/${SOURCE_IMAGE}${SOURCE_SUFFIX}:${SOURCE_TAG} AS selinux-build
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    /ctx/build_files/build-selinux.sh
+
 # Base Image
 FROM ${SOURCE_REGISTRY}/${SOURCE_IMAGE}${SOURCE_SUFFIX}:${SOURCE_TAG}
+
+# Built artifacts copied in before build.sh; 20-system-files.sh checks the
+# tuigreet binary and loads the SELinux module.
+COPY --from=tuigreet-build /out/tuigreet /usr/bin/tuigreet
+COPY --from=tuigreet-build /out/LICENSE /usr/share/licenses/tuigreet/LICENSE
+COPY --from=selinux-build /out/greetd_kmscon.pp /usr/share/selinux/targeted/greetd_kmscon.pp
 
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=cache,dst=/var/cache \

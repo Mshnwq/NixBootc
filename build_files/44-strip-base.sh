@@ -224,7 +224,7 @@ required=(
   NetworkManager NetworkManager-wifi wireless-regdb
   iwlwifi-mvm-firmware iwlwifi-mld-firmware iwlbluetooth-firmware
   linux-firmware intel-gpu-firmware
-  greetd tuigreet glibc-langpack-en
+  greetd kmscon util-linux glibc-langpack-en
   pipewire pipewire-libs wireplumber bluez upower
   mesa-dri-drivers xorg-x11-server-Xwayland
   lxpolkit gtk2 gtk3 gdk-pixbuf2 glycin-libs
@@ -238,6 +238,13 @@ done
 if (( ${#missing[@]} )); then
   echo "44-strip-base.sh: removal cascaded into required packages:" >&2
   printf '  %s\n' "${missing[@]}" >&2
+  exit 1
+fi
+
+# tuigreet is not an RPM in this image: 0.11.2 is built patched from source in
+# the Containerfile's tuigreet-build stage and copied to /usr/bin/tuigreet.
+if [[ ! -x /usr/bin/tuigreet ]]; then
+  echo "44-strip-base.sh: /usr/bin/tuigreet is missing or not executable" >&2
   exit 1
 fi
 

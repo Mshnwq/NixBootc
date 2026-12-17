@@ -1,0 +1,2 @@
+/var/cache/tuigreet(/.*)?	system_u:object_r:tuigreet_cache_t:s0
+/run/greetd-pywal(/.*)?	system_u:object_r:greetd_pywal_t:s0

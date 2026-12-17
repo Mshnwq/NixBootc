@@ -1,16 +1,26 @@
-# greetd + tuigreet, replacing SDDM on this variant.
+# greetd + patched tuigreet (in kmscon), replacing SDDM on this variant.
 #
-# tuigreet reads /usr/share/wayland-sessions, so the "Hyprland (NixGL)" entry
-# shipped by this image is offered here exactly as it was under SDDM. Unlike
-# SDDM it does not list users -- you type the username -- which is why the old
+# The wrapper in /usr/libexec/mshnwq-os/ draws the current pywal wallpaper
+# behind tuigreet's matrix rain in truecolor via kmscon, and falls back to
+# plain tuigreet whenever the user-written palette/wallpaper is missing or
+# invalid, kmscon/tuigreet fails, or /etc/greetd/no-kmscon or the kernel
+# command-line token `greetd.plain` asks for recovery. tuigreet reads
+# /usr/share/wayland-sessions, so the "Hyprland (NixGL)" entry shipped by this
+# image is offered here exactly as it was under SDDM. Unlike SDDM it does not
+# list users -- you type the username -- which is why the old
 # sddm.conf.d/hide-nix-build-users.conf (hiding Nix's UID 30000+ build users)
 # has no equivalent and was dropped.
 
 [terminal]
 # vt1: kmscon takes tty2/3/5 and holds DRM there, so vt1 is the one VT with no
-# contention. A compositor started from this seat can take DRM master cleanly.
+# contention. The greeter's own kmscon exits when tuigreet does (--oneshot)
+# and releases DRM master before greetd starts the compositor on this seat.
 vt = 1
 
 [default_session]
-command = "tuigreet --time --remember --remember-user-session --sessions /usr/share/wayland-sessions"
-user = "greetd"
+command = "/usr/libexec/mshnwq-os/greetd-wrapper.sh"
+# root is intentional, for kmscon only: it needs /dev/tty1 (0600 root:root)
+# and DRM master. The plain fallback drops back to the unprivileged greetd
+# user via setpriv before starting tuigreet. greetd still drops to the
+# authenticated user for the actual session.
+user = "root"

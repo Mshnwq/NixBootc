@@ -1,0 +1,110 @@
+--- a/crates/tuigreet/src/ui/bg_animation/matrix.rs
++++ b/crates/tuigreet/src/ui/bg_animation/matrix.rs
+@@ -21,6 +21,28 @@
+ };
+ 
+ use super::Animation;
++
++/// Binary PPM named by $TUIGREET_WALLPAPER, drawn behind the rain.
++fn wallpaper() -> Option<&'static (usize, usize, Vec<u8>)> {
++  static IMG: std::sync::OnceLock<Option<(usize, usize, Vec<u8>)>> =
++    std::sync::OnceLock::new();
++  IMG
++    .get_or_init(|| {
++      let data = std::fs::read(std::env::var_os("TUIGREET_WALLPAPER")?).ok()?;
++      let mut parts = data.splitn(4, |b| *b == b'\n');
++      if parts.next()? != b"P6" {
++        return None;
++      }
++      let dims = std::str::from_utf8(parts.next()?).ok()?;
++      let (w, h) = dims.split_once(' ')?;
++      let (w, h): (usize, usize) = (w.parse().ok()?, h.parse().ok()?);
++      parts.next()?;
++      let px = parts.next()?;
++      let len = w.checked_mul(h)?.checked_mul(3)?;
++      (len > 0 && px.len() >= len).then(|| (w, h, px[..len].to_vec()))
++    })
++    .as_ref()
++}
+ 
+ /// Default glyph palette: half-width katakana plus ASCII digits and a few
+ /// symbols. Half-width katakana (U+FF65..U+FF9F) are single-cell on
+@@ -287,9 +309,31 @@
+     for ly in 0..self.height {
+       for lx in 0..self.width {
+         let cell = self.cells[ly as usize * w + lx as usize];
++        // Two wallpaper pixels per cell, one above the other.
++        let pair = wallpaper().map(|(iw, ih, px)| {
++          let x = lx as usize * iw / self.width as usize;
++          let at = |half: usize| {
++            let y = (ly as usize * 2 + half) * ih / (self.height as usize * 2);
++            let i = (y * iw + x) * 3;
++            [px[i], px[i + 1], px[i + 2]]
++          };
++          (at(0), at(1))
++        });
+         if cell.age == 0 {
++          if let Some((t, b)) = pair
++            && let Some(out) =
++              buf.cell_mut(Position { x: area.x + lx, y: area.y + ly })
++          {
++            out.set_char('▀');
++            out.set_fg(Color::Rgb(t[0], t[1], t[2]));
++            out.set_bg(Color::Rgb(b[0], b[1], b[2]));
++          }
+           continue;
+         }
++        let bg = pair.map_or(Color::Reset, |(t, b)| {
++          let mix = |i: usize| ((u16::from(t[i]) + u16::from(b[i])) / 2) as u8;
++          Color::Rgb(mix(0), mix(1), mix(2))
++        });
+         let length = self.cols[lx as usize].length.max(1);
+         let fg = if cell.age == 1 {
+           self.opts.head
+@@ -303,7 +347,7 @@
+         if let Some(out) = buf.cell_mut(Position { x, y }) {
+           out.set_char(cell.ch);
+           out.set_fg(fg);
+-          out.set_bg(Color::Reset);
++          out.set_bg(bg);
+         }
+       }
+     }
+--- a/crates/tuigreet/src/ui/mod.rs
++++ b/crates/tuigreet/src/ui/mod.rs
+@@ -147,9 +147,8 @@
+     if let Some(slot) = info_top_slot {
+       if time_at_top {
+         f.render_widget(
+-          Paragraph::new(Span::from(get_time(&greeter)))
+-            .alignment(Alignment::Center)
+-            .style(theme.of(&[Themed::Time])),
++          Paragraph::new(Span::styled(get_time(&greeter), theme.of(&[Themed::Time])))
++            .alignment(Alignment::Center),
+           chunks[slot],
+         );
+       }
+@@ -171,9 +170,8 @@
+           BatteryPosition::Right => Alignment::Right,
+         };
+         f.render_widget(
+-          Paragraph::new(Span::from(text))
+-            .alignment(align)
+-            .style(theme.of(&[Themed::Time])),
++          Paragraph::new(Span::styled(text, theme.of(&[Themed::Time])))
++            .alignment(align),
+           chunks[slot],
+         );
+       }
+@@ -182,9 +180,8 @@
+     // Render time at bottom
+     if let Some(slot) = time_bottom_slot {
+       f.render_widget(
+-        Paragraph::new(Span::from(get_time(&greeter)))
+-          .alignment(Alignment::Center)
+-          .style(theme.of(&[Themed::Time])),
++        Paragraph::new(Span::styled(get_time(&greeter), theme.of(&[Themed::Time])))
++          .alignment(Alignment::Center),
+         chunks[slot],
+       );
+     }

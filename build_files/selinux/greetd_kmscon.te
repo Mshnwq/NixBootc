@@ -1,0 +1,49 @@
+module greetd_kmscon 1.0;
+
+# Minimal add-on policy for the greeter wrapper running kmscon under greetd.
+#
+# greetd and its default_session run as system_u:system_r:xdm_t. Stock targeted
+# policy does not let xdm_t execute kmscon (kmscon_exec_t) or read/write the
+# /dev/ptmx pty device kmscon opens for its child tuigreet.
+#
+# tuigreet writes --remember state under /var/cache/tuigreet and the wrapper
+# keeps its validated wallpaper copy/status in root-owned /run/greetd-pywal.
+# Both directories get their own types because xdm_t cannot write plain
+# var_t, and the fallback chowns the cache back to greetd before dropping
+# privileges. (Stock policy already grants xdm_t setattr on its own
+# xdm_var_run_t socket, which plain() needs for the GREETD_SOCK chown.)
+require {
+	attribute file_type;
+	type xdm_t;
+	type kmscon_exec_t;
+	type ptmx_t;
+	class file { execute execute_no_trans getattr open read map write create unlink setattr relabelto relabelfrom };
+	class dir { open read search write add_name remove_name getattr setattr create rmdir relabelto relabelfrom };
+	class chr_file { read write open ioctl getattr };
+	type systemd_tmpfiles_t;
+}
+
+allow xdm_t kmscon_exec_t:file { execute execute_no_trans getattr open read map };
+allow xdm_t ptmx_t:chr_file { read write open ioctl getattr };
+
+type tuigreet_cache_t;
+typeattribute tuigreet_cache_t file_type;
+# Keep files created in these custom directories in the directory's own type
+# rather than xdm_t, so the file-context label and chown rules match.
+type_transition xdm_t tuigreet_cache_t:file tuigreet_cache_t;
+allow xdm_t tuigreet_cache_t:dir { open read search write add_name remove_name getattr setattr };
+allow xdm_t tuigreet_cache_t:file { open read write create getattr unlink setattr };
+
+type greetd_pywal_t;
+typeattribute greetd_pywal_t file_type;
+type_transition xdm_t greetd_pywal_t:file greetd_pywal_t;
+allow xdm_t greetd_pywal_t:dir { open read search write add_name remove_name getattr setattr };
+allow xdm_t greetd_pywal_t:file { open read write create getattr unlink setattr };
+
+# tmpfiles.d/tuigreet.conf creates and labels both directories at boot, as
+# systemd_tmpfiles_t. Without these it gets "Permission denied", the directories
+# are missing, and the wrapper falls back to plain tuigreet.
+allow systemd_tmpfiles_t tuigreet_cache_t:dir { create open read search write add_name remove_name getattr setattr relabelto relabelfrom rmdir };
+allow systemd_tmpfiles_t tuigreet_cache_t:file { open read getattr setattr relabelto relabelfrom unlink };
+allow systemd_tmpfiles_t greetd_pywal_t:dir { create open read search write add_name remove_name getattr setattr relabelto relabelfrom rmdir };
+allow systemd_tmpfiles_t greetd_pywal_t:file { open read getattr setattr relabelto relabelfrom unlink };
