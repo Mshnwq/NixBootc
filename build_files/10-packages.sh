@@ -222,9 +222,9 @@ dnf_install waydroid
 # So the Fedora `tuigreet` RPM is deliberately NOT installed here. tuigreet
 # reads /usr/share/wayland-sessions, so the "Hyprland (NixGL)" entry this image
 # ships stays selectable exactly as before.
-# util-linux is explicit because the wrapper's plain fallback drops privileges
-# with /usr/bin/setpriv; it is already in fedora-bootc but the wrapper cannot
-# fail open without it.
+# util-linux is explicit because the wrapper starts tuigreet as greetd with
+# /usr/bin/setpriv; it is already in fedora-bootc, but without it there is no
+# themed greeter and the plain one runs as root.
 dnf_install greetd util-linux
 
 # en_US.UTF-8. fedora-bootc ships glibc-minimal-langpack, which provides only
@@ -264,20 +264,8 @@ dnf_install google-noto-color-emoji-fonts
 # platform plugin loaded by name -- and this build runs with
 # install_weak_deps=False, so omitting it silently forces Xwayland.
 
-# For CPU Governor
-#
-# TODO: the build toolchain below is archived (~38 MB installed, ~17 MB
-# compressed). python3-devel/pip/tools and openssl-devel exist ONLY so that
-# `ujust install-cpu-governor` can compile auto-cpufreq from source at
-# runtime. They belong in that recipe, not in every image.
-#
-# WHILE ARCHIVED, `ujust install-cpu-governor` WILL FAIL -- the recipe runs
-# auto-cpufreq-installer, which needs these to build. Either uncomment, or
-# move the installs into the recipe (the proper fix).
-#
-# thermald stays: it is a runtime daemon, not a build dependency.
+# Thermal safety net under cpu-power.service, the CPU power policy.
 dnf_install thermald
-#dnf_install python3-devel python3-pip python3-tools openssl-devel
 
 # Replace iwd with wpa_supplicant (enabled in 30-services.sh)
 dnf_install wpa_supplicant
@@ -330,8 +318,8 @@ dnf_install tailscale
 # /var/lib/flatpak are only runnable by the runtime that made them.
 dnf_install just flatpak
 
-# git-core, not git: the `install-dotfiles` and `install-cpu-governor` recipes
-# both `git clone`, and fedora-bootc ships no git at all (ublue's bases did).
+# git-core, not git: the `install-dotfiles` recipe runs `git clone`, and
+# fedora-bootc ships no git at all (ublue's bases did).
 # git-core provides the binary for 29 MB / 1 package; full `git` costs 49 MB
 # and 7 packages for porcelain nothing here uses.
 dnf_install git-core

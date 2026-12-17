@@ -20,7 +20,7 @@ vt = 1
 [default_session]
 command = "/usr/libexec/mshnwq-os/greetd-wrapper.sh"
 # root is intentional, for kmscon only: it needs /dev/tty1 (0600 root:root)
-# and DRM master. The plain fallback drops back to the unprivileged greetd
-# user via setpriv before starting tuigreet. greetd still drops to the
+# and DRM master. The wrapper starts tuigreet as the unprivileged greetd user
+# via setpriv, inside kmscon and in the plain fallback. greetd still drops to the
 # authenticated user for the actual session.
 user = "root"

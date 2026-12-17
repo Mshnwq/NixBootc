@@ -1,6 +1,7 @@
 #!/bin/sh
-# Launch the pywal-themed tuigreet inside kmscon, with an unprivileged plain
-# tuigreet fallback for bad input, kmscon failure, or manual recovery.
+# Launch the pywal-themed tuigreet inside kmscon, with a plain tuigreet
+# fallback for bad input, kmscon failure, or manual recovery. Only this script
+# and kmscon run as root; tuigreet runs as greetd on both paths.
 #
 # /etc/greetd/config.toml runs this as greetd's default_session on vt1:
 #   wrapper -> kmscon (DRM, truecolor) -> tuigreet 0.11.2 + wallpaper patch
@@ -12,7 +13,8 @@
 #   - Missing/invalid palette, wallpaper, kmscon or tools: plain tuigreet.
 #   - The wallpaper is copied (bounded) into root-owned /run/greetd-pywal and
 #     validated there, so the user-owned source cannot be swapped after the
-#     check. tuigreet only ever opens the root-owned copy.
+#     check. tuigreet only ever opens that copy, which greetd can read but not
+#     write.
 #   - kmscon runs as a child. It is not trusted to report whether the user
 #     actually logged in: the --tuigreet-child wrapper records tuigreet's own
 #     exit status in /run/greetd-pywal/tuigreet.status. We fall back only if
@@ -28,10 +30,11 @@
 #
 # Why the wrapper runs as root: kmscon opens /dev/ttyN (0600 root:root) and
 # needs DRM master on /dev/dri; running kmscon as user greetd fails on both.
-# The themed tuigreet is therefore root too, but plain() drops back to greetd
-# with setpriv. SELinux runs the chain in xdm_t; build_files/selinux/
-# greetd_kmscon.te permits kmscon exec, /dev/ptmx, the cache/run files, and the
-# fallback chowns.
+# tuigreet needs neither. It asks for the password and parses the wallpaper, so
+# drop() starts it as greetd. The one exception is a plain tuigreet that could
+# not reach greetd otherwise, see plain(). SELinux runs the chain in xdm_t;
+# build_files/selinux/greetd_kmscon.te permits kmscon exec, /dev/ptmx, the
+# cache/run files, and the chowns.
 #
 # --oneshot makes kmscon exit as soon as tuigreet does, releasing DRM master
 # before greetd starts the compositor. --no-reset-env keeps GREETD_SOCK in
@@ -59,12 +62,24 @@ LOGGER=/usr/bin/logger
 NO_KMSCON=/etc/greetd/no-kmscon
 CMDLINE=/proc/cmdline
 
-# Inner mode started by kmscon. Record tuigreet's own exit status before
-# returning it, so the outer wrapper can distinguish "never ran" (no status
-# file) from "ran and exited N". STATUS_FILE lives in a root-owned 0700 dir.
+# Become greetd and run the given command; never returns.
+# Changing uid from root clears permitted/effective/inheritable/ambient
+# capabilities in the kernel. Do not also pass setpriv's capset/prctl flags:
+# xdm_t lacks CAP_SETPCAP, so those would fail under Enforcing SELinux.
+drop() {
+  exec "$SETPRIV" \
+    --reuid=greetd --regid=greetd --init-groups -- \
+    "$ENV" HOME="$GREETD_HOME" USER=greetd LOGNAME=greetd \
+    "$@"
+}
+
+# Inner mode started by kmscon, as root. tuigreet itself runs as greetd, in a
+# subshell so that this shell stays to record its exit status: the outer wrapper
+# can then distinguish "never ran" (no status file) from "ran and exited N".
+# greetd cannot write STATUS_FILE, its directory belongs to root.
 if [ "${1:-}" = "--tuigreet-child" ]; then
   shift
-  "$TUIGREET" "$@"
+  (drop "$TUIGREET" "$@")
   rc=$?
   umask 077
   printf '%s\n' "$rc" > "$STATUS_FILE" 2>/dev/null || :
@@ -88,13 +103,27 @@ cleanup() {
   rm -f -- "$WALL_COPY" "$STATUS_FILE" 2>/dev/null || :
 }
 
-# Plain fallback, unprivileged as greetd whenever that can work.
-# greetd 0.10.3 chowns its listener socket to default_session.user, which is root here because kmscon
-# needs the VT/DRM; hand the socket to greetd or the unprivileged tuigreet
-# cannot connect. The themed path also writes --remember files as root, so
-# hand those back too before dropping privileges.
-# If the socket cannot be handed over, stay root: a root greeter that can log
-# in beats an unprivileged one that cannot reach greetd.
+# Give greetd what tuigreet needs to run as that user. greetd 0.10.3 chowns its
+# listener socket to default_session.user, which is root here because of kmscon.
+# The cache may hold root-owned --remember files from an older image.
+hand_over() {
+  if [ ! -x "$SETPRIV" ]; then
+    log "no $SETPRIV"
+    return 1
+  fi
+  if [ -n "${GREETD_SOCK:-}" ] && ! chown greetd:greetd "$GREETD_SOCK" 2>/dev/null; then
+    log "cannot chown $GREETD_SOCK to greetd"
+    return 1
+  fi
+  if [ -d "$CACHE" ]; then
+    chown -R greetd:greetd "$CACHE" 2>/dev/null || \
+      log "cannot chown $CACHE to greetd"
+  fi
+  return 0
+}
+
+# Plain fallback. If the socket cannot be handed over, stay root: a root greeter
+# that can log in beats an unprivileged one that cannot reach greetd.
 plain() {
   log "plain tuigreet: $1"
   cleanup
@@ -104,30 +133,11 @@ plain() {
   # Do not leak the themed path's kmscon environment into plain tuigreet.
   unset COLORTERM TUIGREET_WALLPAPER TUIGREET_STATUS_SHOW_BACKGROUND
   set -- "$TUIGREET" --time --remember --remember-user-session --sessions "$SESSIONS"
-  # old:
-  # if [ -n "${GREETD_SOCK:-}" ]; then
-  #   chown greetd:greetd "$GREETD_SOCK" 2>/dev/null || \
-  #     echo "greetd-wrapper: cannot chown $GREETD_SOCK to greetd" >&2
-  # fi
-  if [ ! -x "$SETPRIV" ]; then
-    log "no $SETPRIV, running tuigreet as root"
-    exec "$@"
+  if hand_over; then
+    drop "$@"
   fi
-  if [ -n "${GREETD_SOCK:-}" ] && ! chown greetd:greetd "$GREETD_SOCK" 2>/dev/null; then
-    log "cannot chown $GREETD_SOCK, running tuigreet as root"
-    exec "$@"
-  fi
-  if [ -d "$CACHE" ]; then
-    chown -R greetd:greetd "$CACHE" 2>/dev/null || \
-      log "cannot chown $CACHE to greetd"
-  fi
-  # Changing uid from root clears permitted/effective/inheritable/ambient
-  # capabilities in the kernel. Do not also pass setpriv's capset/prctl flags:
-  # xdm_t lacks CAP_SETPCAP, so those would fail under Enforcing SELinux.
-  exec "$SETPRIV" \
-    --reuid=greetd --regid=greetd --init-groups -- \
-    "$ENV" HOME="$GREETD_HOME" USER=greetd LOGNAME=greetd \
-    "$@"
+  log "running plain tuigreet as root"
+  exec "$@"
 }
 
 [ -x "$TUIGREET" ] || exit 0
@@ -190,6 +200,8 @@ esac
 [ "$size" -gt 0 ] && [ "$size" -le "$MAX_PPM" ] || plain "$WALL is empty or over $MAX_PPM bytes"
 magic=$(head -c 2 -- "$WALL_COPY") || plain "cannot read $WALL_COPY"
 [ "$magic" = "P6" ] || plain "$WALL is not a P6 PPM"
+{ chgrp greetd "$WALL_COPY" && chmod 0640 "$WALL_COPY"; } 2>/dev/null ||
+  plain "cannot let greetd read $WALL_COPY"
 
 # c2 at half brightness, matching the approved preview.sh.
 hex=${c2#?}
@@ -202,6 +214,9 @@ dim=$(printf '#%02x%02x%02x' \
   $((16#$rr / 2)) $((16#$gg / 2)) $((16#$bb / 2))) || plain "cannot compute the dim colour"
 
 theme="border=${c5};text=${c7};prompt=${c6};time=${c4};action=${c4};button=${c5};container=${c0};input=${c7}"
+
+# The themed tuigreet never runs as root; plain() may, as a last resort.
+hand_over || plain "cannot run the themed greeter as greetd"
 
 export COLORTERM=truecolor
 export TUIGREET_WALLPAPER="$WALL_COPY"
@@ -269,9 +284,6 @@ case "$status" in
     ;;
 esac
 
-# old:
-# plain
-#
 # printf, not ":": a failed redirection on a special builtin would exit sh here.
 log "kmscon or tuigreet failed (tuigreet status '$status'), restarting greetd into plain mode"
 if printf 'failed\n' 2>/dev/null > "$FAILED_FLAG"; then

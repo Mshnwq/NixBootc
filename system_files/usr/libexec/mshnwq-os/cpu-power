@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# CPU thermal policy. Replaces auto-cpufreq, which this image no longer builds.
+# CPU thermal policy.
 #
 # THE PROBLEM, measured on this hardware. The target machine is an i7-10510U:
 # a 15 W part whose firmware lets it burst to 44 W in a 2.4 ms window, boosting

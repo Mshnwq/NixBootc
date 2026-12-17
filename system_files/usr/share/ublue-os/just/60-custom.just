@@ -55,30 +55,6 @@ boost MINUTES="":
 cpu-status:
     @/usr/libexec/mshnwq-os/cpu-power status
 
-# Kept as a signpost: auto-cpufreq is no longer part of this image.
-#
-# It was a Python venv under /opt built by an upstream installer script, which
-# does not survive an ostree image cleanly (see the /opt note in
-# 05-ostree-layout.sh) and was left stale against a newer Python. What it did
-# -- flip governor and toggle turbo by load -- is coarser than the two knobs
-# `cpu-power` sets directly, and needs no daemon at all.
-install-cpu-governor:
-    #!/usr/bin/env bash
-    set -eu
-    cat <<'EOF'
-    auto-cpufreq is not installed by this image any more.
-
-    Thermal policy is handled by cpu-power.service, applied at boot and after
-    resume. To control it:
-
-      ujust cpu-status      show power limits, temperature, throttle counters
-      ujust boost [MIN]     lift the burst cap (optionally for MIN minutes)
-      ujust cool            put the cap back
-
-    thermald is enabled and remains the thermal safety net.
-    EOF
-
-
 # Substituters are set here, system-wide in /etc/nix/nix.custom.conf, so they
 # apply to every user and to any `nix build` -- not only to flakes whose
 # nixConfig the user has accepted. Nix only offers the TOP-LEVEL flake's

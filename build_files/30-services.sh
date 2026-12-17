@@ -69,8 +69,7 @@ systemctl enable tailscaled
 # WiFi firmware that a removal already broke once.
 # systemctl enable bluetooth
 
-# CPU thermal policy, re-applied on every boot and every resume. Replaces
-# auto-cpufreq, which this image stopped building: see
+# CPU thermal policy, re-applied on every boot and every resume. See
 # /usr/libexec/mshnwq-os/cpu-power for the measurements that chose the limits,
 # and `ujust boost` to lift the cap when you want the full 44 W turbo.
 #

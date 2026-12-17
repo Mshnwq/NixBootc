@@ -9,9 +9,9 @@ module greetd_kmscon 1.0;
 # tuigreet writes --remember state under /var/cache/tuigreet and the wrapper
 # keeps its validated wallpaper copy/status in root-owned /run/greetd-pywal.
 # Both directories get their own types because xdm_t cannot write plain
-# var_t, and the fallback chowns the cache back to greetd before dropping
-# privileges. (Stock policy already grants xdm_t setattr on its own
-# xdm_var_run_t socket, which plain() needs for the GREETD_SOCK chown.)
+# var_t, and the wrapper chowns the cache to greetd before starting tuigreet
+# as that user. (Stock policy already grants xdm_t setattr on its own
+# xdm_var_run_t socket, which hand_over() needs for the GREETD_SOCK chown.)
 require {
 	attribute file_type;
 	type xdm_t;

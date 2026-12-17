@@ -34,20 +34,12 @@ detect() {
   esac
 }
 
-# --- markers the recipes and the home-manager config both read -----------
+# --- where the dotfiles live ----------------------------------------------
 #
-# These point at where the dotfiles clone and the theme build directory live.
-# They are created up front rather than by the recipes that normally write
-# them, for two reasons:
-#
-#   - pywal.nix reads ~/.config/builddir at EVALUATION time, so it has to
-#     exist before install-home-manager runs. install-cpu-governor would
-#     normally write it, but that recipe is archived and runs last anyway.
-#   - pywal.nix's setupRice reads ~/.config/dotdir's rice tree at
-#     ACTIVATION time, so seeding the pointer early keeps the chain from
-#     depending on the order the steps happen to run in.
-#
-# Existing values are left alone -- these are user-editable pointers.
+# ~/.config/dotdir points at the dotfiles clone. install-dotfiles writes it
+# too; seeding it up front keeps the chain from depending on the order the
+# steps happen to run in. An existing value is left alone -- it is a
+# user-editable pointer.
 mkdir -p "$HOME/.config"
 
 seed_marker() {
@@ -55,7 +47,6 @@ seed_marker() {
   value="$2"
   if [ -e "$path" ] && [ ! -f "$path" ]; then
     printf '  WARNING: %s exists but is not a regular file.\n' "$path"
-    printf '           pywal reads it with builtins.readFile and will fail.\n'
     printf '           Remove it and re-run.\n\n'
     return 1
   fi
@@ -64,13 +55,8 @@ seed_marker() {
   printf '  seeded ~/.config/%-9s -> %s\n' "$1" "$value"
 }
 
-# The literal "~" is deliberate and must NOT be expanded here: both readers
-# substitute it themselves -- install-cpu-governor with
-# ${BUILDDIR/#\~/$HOME}, and pywal.nix with
-# builtins.replaceStrings [ "~" ] [ home ]. Writing an absolute path would
-# leave those substitutions with nothing to match.
-# shellcheck disable=SC2088
-seed_marker builddir "~/Documents/.build" || exit 1
+# The literal "~" is deliberate and must NOT be expanded here: whatever reads
+# the file expands it, as detect() above and install-dotfiles do.
 # shellcheck disable=SC2088
 seed_marker dotdir "~/Documents/.dotfiles" || exit 1
 

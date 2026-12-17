@@ -44,19 +44,6 @@ echo "/usr/local -> $(readlink /usr/local)"
 # its files live in /var/opt (shared across deployments) while /opt is an empty
 # read-only directory belonging to the image.
 #
-# auto-cpufreq is the case that surfaced it. Its unit, written to
-# /etc/systemd/system by the upstream installer, runs:
-#   ExecStart=/opt/auto-cpufreq/venv/bin/python ... --daemon
-# The venv is present at /var/opt/auto-cpufreq/venv, but /opt/auto-cpufreq does
-# not exist, so the unit fails on every boot with status=203/EXEC.
-#
-# NOTE: this fixes the path, not auto-cpufreq itself. That venv was built by
-# the Bazzite-era Python (pyvenv.cfg says version = 3.14.0, and its lib/ holds
-# python3.13 and python3.14) while this image ships 3.15.2, so once /opt
-# resolves the unit gets past 203/EXEC only to fail on imports. auto-cpufreq
-# needs reinstalling under the new interpreter, or replacing. The symlink is
-# still right: it is the ostree-standard layout and fixes the whole class.
-#
 # /var/opt is already created by the base's
 # /usr/lib/tmpfiles.d/rpm-ostree-autovar.conf, so no tmpfiles entry is needed.
 if [[ -L /opt ]]; then

@@ -264,7 +264,8 @@ in `/usr/share/wayland-sessions`.
 a Qt one. The wrapper draws the pywal wallpaper and matrix rain when
 `/var/lib/greetd-pywal` holds a valid palette and PPM, and fails open to an unprivileged plain
 `tuigreet` on bad input, kmscon/tuigreet failure, `/etc/greetd/no-kmscon`, or the kernel argument
-`greetd.plain`. NumLock works on the kmscon keypad (`numpad:mac`) and on the plain-VT fallback.
+`greetd.plain`. Only kmscon runs as root (it needs the VT and the display); `tuigreet` runs as
+`greetd` either way. NumLock works on the kmscon keypad (`numpad:mac`) and on the plain-VT fallback.
 `tuigreet` reads the same session directory, so the Hyprland entry stays selectable.
 
 **Audio** — `pipewire` (the daemon itself — nothing else requires it, and without it
@@ -315,10 +316,8 @@ plymouth, no distrobox, no Qt applications in the image, no GTK audio/Bluetooth 
 virtualization, no man pages, and no non-English translations.
 
 Most of it is recoverable — the archived blocks are commented out in place in `build_files/`,
-each with its measured cost and a restore path. Two consequences worth stating plainly: file
-dialogs depend on a portal backend arriving from Nix, and `ujust install-cpu-governor` fails
-until its build toolchain is restored or moved into the recipe, since `cpu-power.service`
-replaced auto-cpufreq.
+each with its measured cost and a restore path. One consequence worth stating plainly: file
+dialogs depend on a portal backend arriving from Nix.
 
 **`distrobox` is in that list but is not really a loss**, and it is worth separating from the
 rest. It is POSIX shell scripts — no daemon, no system unit, no setuid, nothing needing root —
@@ -574,7 +573,6 @@ Reboot and pick **Hyprland (NixGL)** at the greeter — tuigreet, with NumLock a
 ### Optional recipes
 
 ```bash
-ujust install-cpu-governor                             # build + install auto-cpufreq from source
 ujust set-static-ip 192.168.1.50/24 192.168.1.1        # optional 3rd arg: DNS (default 8.8.8.8,1.1.1.1)
 ujust setup-waydroid init                              # Android apps — see below
 ```
