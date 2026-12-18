@@ -1,18 +1,17 @@
 # Extra: boot, splash and fingerprint work
 
-Checkpoint, 2026-12-17.
+Checkpoint, 2026-12-18.
 
 | # | Task | Status |
 | --- | --- | --- |
-| 1 | Fingerprint packages | Written, **not built or tested** |
-| 2a | Splash logo under the Acer logo | Written, **not built or tested** |
-| 2b | Smaller initramfs | Not started |
-| 3 | Login waits and GRUB countdown | Measured, not started |
-| 4 | GRUB theme | Parked, optional |
+| 1 | Fingerprint packages | Built and published (`04041ea`), **not tried on the laptop** |
+| 2a | Splash logo under the Acer logo | Built and published (`04041ea`, `531e132`), **not tried on the laptop** |
+| 2b | Smaller initramfs | Written, see below |
+| 3 | Login waits and GRUB countdown | Login waits written; GRUB countdown waits on one check |
+| 4 | GRUB theme | Parked |
 
-Tasks 1 and 2a are not committed or pushed. A local build was stopped before it reached any of the new
-steps. `preflight --packages` and shellcheck pass, which proves the scripts parse and the packages
-exist, not that the image boots.
+The laptop still runs the image from 2026-12-17. Upgrade once, after 2b and 3 are in, and try everything
+together, see [Trying it on the laptop](#trying-it-on-the-laptop).
 
 ## 1. Fingerprint
 
@@ -45,12 +44,19 @@ it and puts `watermark.png` below. Bazzite does the same with its own PNG.
 bootc, plymouth or i915 is missing, or if nouveau gets in. btrfs matters more now, see
 [Laptop state](#laptop-state).
 
+The first CI build of this failed. `nvmf` (root over NVMe-over-Fabrics) was gone from the rebuilt
+initramfs: dracut includes it only when `nvme` is installed, and `44-strip-base.sh` removes `nvme-cli`.
+A probe build that listed every lost module found `nvmf` alone. The guard now has an `expected_gone`
+list, each entry with its reason, and still fails on anything else (`531e132`).
+
 ### Trying it on the laptop
 
-1. Commit and push to `main`. CI builds the image, and publishes it only if the build passes.
-2. `sudo bootc upgrade && systemctl reboot`
-3. Expect the Acer logo with the wordmark below it, then the normal greeter.
-4. Enrol a finger, log out, and try it at the greeter.
+1. `sudo bootc upgrade && systemctl reboot`
+2. Expect the Acer logo with the wordmark below it, then the normal greeter.
+3. Enrol a finger with `fprintd-enroll && fprintd-verify`, log out, and try it at the greeter and with `sudo`.
+4. Run `systemd-analyze` and `systemd-analyze critical-chain greetd.service`, and compare with
+   [Boot time](#3-boot-time).
+5. After 2 minutes logged in, the next reboot should skip the GRUB menu (see 3).
 
 If it goes wrong:
 
@@ -59,11 +65,31 @@ If it goes wrong:
 
 ## 2b. Smaller initramfs
 
-It is 116 MB and carries NFS, LVM, RAID, NVMe-oF, clevis and cloud modules from the base. Leaving out
-what this laptop does not use might save about 1 s in GRUB (an estimate).
+With the splash it is 117.5 MiB. `system_files/usr/lib/dracut/dracut.conf.d/61-slim.conf` leaves out
+what this laptop does not use, and `50-initramfs.sh` lists the same modules as expected to be gone:
 
-The guard in `50-initramfs.sh` rejects any lost module, so it needs an explicit list of allowed
-removals first. Never remove `btrfs`, `ostree` or `bootc`.
+| Left out | Why |
+| --- | --- |
+| `nfs`, `lunmask` | Root over NFS, or on a Fibre Channel or SAS SAN |
+| `lvm`, `mdraid`, `nvdimm` | Root on LVM, software RAID or persistent memory |
+| `walinuxagent` | Azure's provisioning agent |
+| `nvmf` | Already gone with `nvme-cli`, see 2a |
+
+Kept on purpose: everything LUKS needs (`crypt`, `dm`, `clevis` with the network modules its tang pin
+uses, `fido2`, `pkcs11`, `tpm2-tss`), and `qemu`, `qemu-net`, `virtfs`, `virtiofs` for booting this
+image as a VM guest. Never remove `btrfs`, `ostree` or `bootc`.
+
+Changing dracut's compression is not worth it. Measured on the published image, on a 4 vCPU runner:
+
+| Compression | dracut time | Size | Decompress at boot |
+| --- | --- | --- | --- |
+| zstd, as shipped | 20 s | 117.5 MiB | 0.18 s |
+| zstd -3 | 13 s | 121.9 MiB | 0.16 s |
+| zstd -1 | 13 s | 128.0 MiB | 0.16 s |
+| zstd -19 | 40 s | 113.5 MiB | 0.20 s |
+| none | 13 s | 188.9 MiB | 0.09 s |
+
+About 13 s is dracut collecting files. Decompression costs about 0.2 s whichever is used.
 
 ## 3. Boot time
 
@@ -86,9 +112,29 @@ The savings may overlap. The 2.3 s `.device` lines at the top of `systemd-analyz
 not work. `menu_auto_hide=1` is set, but nothing on this image sets `boot_success`, so the menu always
 shows.
 
+Measured again on 2026-12-18: 17.3 s (firmware 3.7, GRUB 4.3, kernel 0.9, initrd 1.7, userspace 6.8). The
+greeter's critical chain was, in order:
+
+1. `systemd-backlight@intel_backlight`, 1.1 s, holding `sysinit.target`
+2. `NetworkManager`, 1.0 s, then `network.target`
+3. `gssproxy`, pulled in by `nfs-client.target`, then `remote-fs.target`
+4. `systemd-user-sessions`
+5. `greetd`
+
+Written in `30-services.sh`; it needs the upgrade to measure:
+
+- **Login waits:** `systemd-user-sessions` no longer waits for `network.target` and `remote-fs.target`.
+  Logins and `/home` are local.
+- **Backlight:** `systemd-backlight@` no longer holds `sysinit.target`. It still restores the saved
+  brightness, in parallel, so the screen can change brightness just after the greeter appears.
+
+Neither change can be made with a drop-in, which can add ordering but not remove it. A helper copies
+each vendor unit to `/etc/systemd/system` with one line changed, at build time, and fails the build if
+the line is not there exactly once.
+
 ## 4. GRUB theme
 
-The full notes are in `GRUB.md` in the dotfiles. Option A there (a fixed theme, loaded from
+Parked. The full notes are in `GRUB.md` in the dotfiles. Option A there (a fixed theme, loaded from
 `custom.cfg`) still holds: ship the theme in this image, and copy it to `/boot` with a `ujust` recipe,
 because `bootc upgrade` does not touch `/boot/grub2`. It would be visible for only 1 to 3 s.
 
