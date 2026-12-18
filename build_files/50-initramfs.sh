@@ -27,11 +27,13 @@ modules="$(lsinitrd --mod "$img")"
 files="$(lsinitrd "$img")"
 fail() { echo "50-initramfs.sh: $*" >&2; exit 1; }
 
-# Nothing the base's initramfs could do may be lost, except what an earlier
-# stage removed on purpose:
+# Nothing the base's initramfs could do may be lost, except what was removed
+# on purpose:
 #   nvmf  root over NVMe-over-Fabrics. dracut includes it only when `nvme` is
 #         installed, and 44-strip-base.sh removes nvme-cli: no NVMe disk here.
-expected_gone=(nvmf)
+#   nfs lunmask lvm mdraid nvdimm walinuxagent
+#         left out by dracut.conf.d/61-slim.conf, which gives the reasons.
+expected_gone=(nvmf nfs lunmask lvm mdraid nvdimm walinuxagent)
 while read -r m; do
   [[ $m =~ ^[a-z0-9-]+$ ]] || continue
   [[ " ${expected_gone[*]} " == *" $m "* ]] && continue
