@@ -1,0 +1,11 @@
+# Fedora's unit from grub2-tools, which the base image leaves out.
+# Changes: the binary is in /usr/bin, and the service is skipped when /boot is
+# read-only. bootc installs mount it that way, so grub2-set-bootflag could not
+# write grubenv: the menu then just shows on every boot.
+[Unit]
+Description=Mark boot as successful
+ConditionPathIsReadWrite=/boot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/grub2-set-bootflag boot_success
