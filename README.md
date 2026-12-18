@@ -121,7 +121,8 @@ Everything below is the same either way.
             ├─ 30-services.sh          systemctl enable / disable / mask
             ├─ 40-nix.sh               stage the Determinate Nix installer
             ├─ 44-strip-base.sh        remove 562 MiB the base ships, then GUARD
-            └─ 45-slim.sh              strip translations, docs, caches
+            ├─ 45-slim.sh              strip translations, docs, caches
+            └─ 50-initramfs.sh         rebuild the initramfs with the splash, then GUARD
             │
             ▼
  ostree container commit
@@ -262,11 +263,22 @@ in `/usr/share/wayland-sessions`.
 
 **Greeter** — `greetd` + patched `tuigreet` 0.11.2 inside `kmscon`: a terminal login instead of
 a Qt one. The wrapper draws the pywal wallpaper and matrix rain when
-`/var/lib/greetd-pywal` holds a valid palette and PPM, and fails open to an unprivileged plain
+`/var/lib/greetd-pywal` holds a valid palette and PPM (the dotfiles' `programs/greetd.nix` writes
+both on every wallpaper change), and fails open to an unprivileged plain
 `tuigreet` on bad input, kmscon/tuigreet failure, `/etc/greetd/no-kmscon`, or the kernel argument
 `greetd.plain`. Only kmscon runs as root (it needs the VT and the display); `tuigreet` runs as
 `greetd` either way. NumLock works on the kmscon keypad (`numpad:mac`) and on the plain-VT fallback.
-`tuigreet` reads the same session directory, so the Hyprland entry stays selectable.
+`tuigreet` reads the same session directory, so the Hyprland entry stays selectable. If it looks
+wrong, see [When the greeter is plain](#when-the-greeter-is-plain).
+
+**Boot splash** — `plymouth` with Fedora's `bgrt` theme. The firmware leaves the vendor logo in an
+ACPI table (BGRT); plymouth redraws it where the firmware had it and puts our own
+`system_files/usr/share/plymouth/themes/spinner/watermark.png` below. To change the logo, replace that
+PNG (transparent, about 170×35) and rebuild. The splash has to be in the initramfs, so
+`50-initramfs.sh` regenerates it and fails the build if anything the base's initramfs had is missing.
+
+**Fingerprint** — `fprintd` and `fprintd-pam`, for the laptop's ELAN `04f3:0c03` reader. Enrol once per
+user, see [Post-install setup](#post-install-setup).
 
 **Audio** — `pipewire` (the daemon itself — nothing else requires it, and without it
 `pipewire-pulse.socket` fails at login), `pipewire-pulseaudio`, `pipewire-alsa`,
@@ -312,7 +324,7 @@ takes working Wi-Fi with it. It stays installed with its payload deleted instead
 #### What the slimming costs
 
 Relative to the Bazzite-based image: no gaming stack, no KDE session, no RPMFusion codecs, no
-plymouth, no distrobox, no Qt applications in the image, no GTK audio/Bluetooth GUIs, no in-image
+distrobox, no Qt applications in the image, no GTK audio/Bluetooth GUIs, no in-image
 virtualization, no man pages, and no non-English translations.
 
 Most of it is recoverable — the archived blocks are commented out in place in `build_files/`,
@@ -445,7 +457,6 @@ prefix does mean unsupported, so if slow or truncated tailnet transfers ever ret
 | --- | --- |
 | `NetworkManager-wait-online` disabled | Removes a multi-second stall from every boot |
 | `systemd-udev-settle` masked | Legacy sync point that serializes device probing |
-| `plymouth-quit-wait` disabled | Boot no longer blocks on the splash handoff |
 | `DefaultTimeout{Start,Stop}Sec=10s` | Failing units stop holding boot/shutdown hostage |
 | Journal capped at 100M / 50M runtime | Smaller journal, faster startup |
 | `RuntimeDirectorySize=4G` | Stops rootless Podman from filling `/run/user/$UID` |
@@ -568,6 +579,15 @@ The node identity lands in `/var/lib/tailscale`, which survives image upgrades �
 first-install step, not a per-upgrade one. KTailctl is the GUI for it, and is not in the image —
 install it from Nix, or `flatpak install flathub org.fkoehler.KTailctl`.
 
+Optional, for fingerprint login. The prints are kept in `/var/lib/fprint` and survive upgrades:
+
+```bash
+fprintd-enroll && fprintd-verify
+```
+
+PAM asks for the finger first and for the password when that fails or times out. A fingerprint does not
+unlock a keyring that is encrypted with the login password.
+
 Reboot and pick **Hyprland (NixGL)** at the greeter — tuigreet, with NumLock already on.
 
 ### Optional recipes
@@ -672,9 +692,37 @@ If you want the timer back, it is one command — and it is per-machine, so the 
 sudo systemctl enable --now bootc-fetch-apply-updates.timer
 ```
 
-Builds run on every push to `main` and on pull requests. Because the base image (`fedora-bootc`) moves
+Builds run on every push to `main` (except README-only ones) and on pull requests. Because the base image (`fedora-bootc`) moves
 independently of this repo, an occasional manual **Run workflow** from the Actions tab is what pulls in
 upstream Fedora updates.
+
+### When the greeter is plain
+
+Plain `tuigreet` is the fallback, and login works the same. The reason is in the journal; a themed
+boot logs nothing:
+
+```bash
+sudo journalctl -b -t greetd-wrapper
+```
+
+| Message | Fix |
+| --- | --- |
+| `no readable /var/lib/greetd-pywal/colors` | No theme written yet. Normal on the first boot: change the wallpaper, or run a home-manager switch |
+| `cannot copy …`, or SELinux denials for `xdm_t` | The labels are missing, see below |
+| `kmscon failed earlier this boot` | `kmscon` crashed. A reboot tries the themed greeter again |
+
+**SELinux labels after an upgrade.** Installing Nix adds its own rules to
+`/etc/selinux/targeted/contexts/files/file_contexts`. From then on `/etc` keeps that local copy, and
+labels added by a newer image never reach it; the rest of the policy still updates. If an upgrade
+brings new labels, rebuild the file once:
+
+```bash
+sudo semodule -B
+sudo restorecon -Rv /var/cache/tuigreet /run/greetd-pywal
+```
+
+**A black screen at the greeter:** press `e` on the boot entry and add `greetd.plain` to the kernel
+line, or boot the previous deployment. `sudo touch /etc/greetd/no-kmscon` makes plain permanent.
 
 ---
 
@@ -748,6 +796,10 @@ hardware media.
 
 Artefacts land in `output/` (gitignored). The script prints the exact
 `virt-install` line to boot them, and the `virsh` lines to clean up after.
+
+Without libvirt, `tools/run-vm.sh` boots the same qcow2 on plain qemu from nixpkgs, with a GL
+device for Hyprland and the VM's serial console in your terminal. Its header shows how to start from
+the published image instead of building one. Add `-snapshot` to leave the disk untouched.
 
 Two things this script handles that trip people up:
 
@@ -856,6 +908,7 @@ files, so there is no second implementation to drift.
 | `build-os` | *devenv script* | Wraps the `podman build` CI runs. Env vars (`OS_SOURCE_IMAGE`, `OS_SOURCE_SUFFIX`, `OS_SOURCE_TAG`, `OS_IMAGE_TAG`) are the only knobs, so the hook, CI and a manual run stay one command. |
 | `lint-os` | *devenv script* | shellcheck over `build_files/` on its own. |
 | `build-vm` | `tools/build-vm.sh` | bootc-image-builder: image → bootable `qcow2` (default), `raw`, or an Anaconda `iso`. `--run` also boots it via `virt-install`; `--no-build` reuses what is in root storage. |
+| — | `tools/run-vm.sh` | Boots the qcow2 from `build-vm` on plain qemu, no libvirt. Extra arguments go to qemu. |
 | `try-os` | `tools/try-it.sh` | The chain: `preflight`, then build and boot a VM. `--fast` stops after the build, `--reuse` skips it. |
 | — | `tools/rechunk-measure.sh` | Measures what rechunking actually reclaims, published vs rechunked, so a size claim in this README is a number and not a guess. |
 
@@ -908,7 +961,7 @@ immediately if it ever leaves this machine.
 │   ├── run-vm.sh                 # boot the built qcow2 on plain qemu, no libvirt
 │   └── try-it.sh                 # check → build → boot it, one command
 ├── build_files/                  # what makes this image different from the base
-│   ├── build.sh                  #   orchestrator: runs the 9 stages below in order
+│   ├── build.sh                  #   orchestrator: runs the 10 stages below in order
 │   ├── build-tuigreet.sh         #   build-stage tuigreet 0.11.2 + wallpaper patch
 │   ├── build-selinux.sh          #   build-stage greetd → kmscon SELinux add-on
 │   ├── 05-ostree-layout.sh       #   /usr/local and /opt writable, the ostree way
@@ -919,7 +972,8 @@ immediately if it ever leaves this machine.
 │   ├── 30-services.sh            #   systemctl enable/disable/mask
 │   ├── 40-nix.sh                 #   stages the Determinate Nix installer
 │   ├── 44-strip-base.sh          #   removes base packages, with a boot guard
-│   └── 45-slim.sh                #   strips locales + firmware this card cannot load
+│   ├── 45-slim.sh                #   strips locales + firmware this card cannot load
+│   └── 50-initramfs.sh           #   initramfs with the boot splash, with a guard
 ├── system_files/                 # static config, copied verbatim into the image
 │   ├── etc/                      #   greetd, sudoers, systemd drop-ins, Wi-Fi backend
 │   └── usr/                      #   wayland session, ujust, cpu-power, udev, kargs

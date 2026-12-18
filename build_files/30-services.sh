@@ -138,9 +138,9 @@ disable_if_present waydroid-container.service
 # no deployment ever has it.
 disable_if_present bootc-fetch-apply-updates.timer
 
-# Boot no longer blocks on the plymouth handoff. fedora-bootc ships no
-# plymouth at all, so on that base this is a no-op.
-disable_if_present plymouth-quit-wait.service
+# plymouth-quit-wait.service is deliberately left alone. greetd is ordered after
+# it, and it has to be: kmscon needs DRM master, which plymouth holds until it
+# has quit.
 
 # BOOT OPTIMIZATION FIXES
 disable_if_present NetworkManager-wait-online.service

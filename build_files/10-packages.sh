@@ -356,3 +356,20 @@ dnf_install iwlwifi-mvm-firmware
 # runtime plugin loaded by name, which nothing links, so its absence is
 # silent until the feature is used.
 dnf_install NetworkManager-wifi wireless-regdb
+
+# Fingerprint login. The reader is an ELAN 04f3:0c03, which libfprint's `elan`
+# driver supports. Only the software was missing: authselect's
+# `with-fingerprint` already puts pam_fprintd.so in system-auth, so without
+# fprintd-pam every sudo and login logs "unable to dlopen pam_fprintd.so" and
+# falls through to the password. 2 MiB with libfprint.
+#
+# System packages, not Nix: fprintd is a D-Bus system service with its own
+# SELinux domain, and PAM loads the module from /usr/lib64/security.
+# One step per user, the prints live in /var/lib/fprint: `fprintd-enroll`.
+dnf_install fprintd fprintd-pam
+
+# Boot splash. plymouth's bgrt theme redraws the vendor logo the firmware left
+# in the ACPI BGRT table, and puts spinner/watermark.png under it. That PNG is
+# ours: system_files/usr/share/plymouth/themes/spinner/watermark.png. Bazzite
+# does the same thing. 50-initramfs.sh puts it all in the initramfs.
+dnf_install plymouth plymouth-system-theme
