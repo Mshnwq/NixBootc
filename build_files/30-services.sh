@@ -21,6 +21,23 @@ disable_if_present() {
   fi
 }
 
+# Copy a vendor unit to /etc/systemd/system with exactly one line changed. A
+# drop-in can add ordering but never remove it, so this is the only way to
+# drop an After= or Before= entry. The copy is made from the unit in this
+# image at build time, and the build fails unless that line appears exactly
+# once. A systemd update that rewrites the unit is then noticed, not shadowed
+# by a stale copy.
+replace_unit_line() {
+  local unit="$1" old="$2" new="$3"
+  local src="/usr/lib/systemd/system/${unit}" dst="/etc/systemd/system/${unit}"
+  if [[ "$(grep -cxF -- "$old" "$src")" != 1 ]]; then
+    echo "replace_unit_line: '${old}' is not in ${src} exactly once" >&2
+    exit 1
+  fi
+  awk -v old="$old" -v new="$new" '$0 == old { $0 = new } 1' "$src" > "$dst"
+  [[ "$(diff "$src" "$dst" | grep -c '^[<>]')" == 2 ]]
+}
+
 # greetd replaces SDDM on this variant. Its unit aliases display-manager.service,
 # which graphical.target pulls in at boot.
 systemctl enable greetd
@@ -144,6 +161,25 @@ disable_if_present bootc-fetch-apply-updates.timer
 
 # BOOT OPTIMIZATION FIXES
 disable_if_present NetworkManager-wait-online.service
+
+# greetd waits for systemd-user-sessions, which lifts /run/nologin. Upstream
+# orders that after network.target and remote-fs.target, for network logins
+# and remote home directories. Here logins and /home are local. On the laptop
+# those two put NetworkManager's 1.0 s start, and gssproxy through
+# nfs-client.target, between sysinit and the greeter (systemd-analyze
+# critical-chain greetd.service, 2026-12-18).
+replace_unit_line systemd-user-sessions.service \
+  'After=remote-fs.target nss-user-lookup.target network.target home.mount' \
+  'After=nss-user-lookup.target home.mount'
+
+# systemd-backlight@ restores the saved brightness, ordered Before=
+# sysinit.target, so on the laptop its 1.1 s held up everything after sysinit.
+# Without that ordering it restores the same value, in parallel.
+# StateDirectory= still orders it after the mount that holds the saved value.
+# The cost: the brightness can change a moment after the greeter appears.
+replace_unit_line systemd-backlight@.service \
+  'Before=sysinit.target shutdown.target' \
+  'Before=shutdown.target'
 
 # Legacy sync point that serializes device probing.
 # https://discourse.ubuntu.com/t/long-boot-time-disable-systemd-udev-settle-service/69391
