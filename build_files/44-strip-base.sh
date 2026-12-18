@@ -230,7 +230,7 @@ required=(
   lxpolkit gtk2 gtk3 gdk-pixbuf2 glycin-libs
   google-noto-color-emoji-fonts adwaita-mono-fonts
   git-core zsh just podman libpwquality
-  fprintd fprintd-pam plymouth plymouth-system-theme dracut btrfs-progs
+  plymouth plymouth-system-theme dracut btrfs-progs
 )
 missing=()
 for pkg in "${required[@]}"; do

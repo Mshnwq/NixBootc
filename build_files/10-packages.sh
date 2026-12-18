@@ -357,25 +357,16 @@ dnf_install iwlwifi-mvm-firmware
 # silent until the feature is used.
 dnf_install NetworkManager-wifi wireless-regdb
 
-# Fingerprint login. The reader is an ELAN 04f3:0c03, which libfprint's `elan`
-# driver supports. 2 MiB with libfprint.
-#
-# System packages, not Nix: fprintd is a D-Bus system service with its own
-# SELinux domain, and PAM loads the module from /usr/lib64/security.
-# One step per user, the prints live in /var/lib/fprint: `fprintd-enroll`.
-dnf_install fprintd fprintd-pam
-
-# Put pam_fprintd.so in system-auth. The laptop had this set by hand with
-# `authselect enable-feature`, which only changes that machine's /etc: a fresh
-# install had the packages but no fingerprint prompt (found in a test VM,
-# 2026-12-18). A machine that already changed its own /etc/authselect keeps its
-# version through bootc's /etc merge. With no reader, pam_fprintd returns
-# straight away and the password prompt follows as before.
-authselect enable-feature with-fingerprint
-grep -q '^auth .*pam_fprintd\.so' /etc/authselect/system-auth || {
-  echo "10-packages.sh: with-fingerprint did not put pam_fprintd.so in system-auth" >&2
-  exit 1
-}
+# NOTE: no fingerprint login, deliberately. fprintd and fprintd-pam were in the
+# image from 04041ea to 0637940 for the laptop's ELAN 04f3:0c03, which is a
+# swipe sensor. libfprint's `elan` driver failed most scans on it with
+# "Calibration failed!" or "protocol error with the device" (fprintd's journal,
+# 2026-12-18), so the greeter took several attempts before it fell back to the
+# password. The driver calibrates at the start of every scan, there is nothing
+# to tune, and re-enrolling does not help. Removed rather than kept half-working.
+# A machine that ran `authselect enable-feature with-fingerprint` should run
+# `sudo authselect disable-feature with-fingerprint`, or every sudo logs
+# "unable to dlopen pam_fprintd.so".
 
 # Boot splash. plymouth's bgrt theme redraws the vendor logo the firmware left
 # in the ACPI BGRT table, and puts spinner/watermark.png under it. That PNG is

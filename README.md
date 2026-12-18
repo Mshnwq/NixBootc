@@ -277,8 +277,9 @@ ACPI table (BGRT); plymouth redraws it where the firmware had it and puts our ow
 PNG (transparent, about 170×35) and rebuild. The splash has to be in the initramfs, so
 `50-initramfs.sh` regenerates it and fails the build if anything the base's initramfs had is missing.
 
-**Fingerprint** — `fprintd` and `fprintd-pam`, for the laptop's ELAN `04f3:0c03` reader. Enrol once per
-user, see [Post-install setup](#post-install-setup).
+**No fingerprint login.** The laptop's ELAN `04f3:0c03` is a swipe sensor, and libfprint's `elan` driver
+failed most scans on it ("Calibration failed!"), so `fprintd` was taken out again. See the note in
+`10-packages.sh`.
 
 **Audio** — `pipewire` (the daemon itself — nothing else requires it, and without it
 `pipewire-pulse.socket` fails at login), `pipewire-pulseaudio`, `pipewire-alsa`,
@@ -579,14 +580,6 @@ The node identity lands in `/var/lib/tailscale`, which survives image upgrades �
 first-install step, not a per-upgrade one. KTailctl is the GUI for it, and is not in the image —
 install it from Nix, or `flatpak install flathub org.fkoehler.KTailctl`.
 
-Optional, for fingerprint login. The prints are kept in `/var/lib/fprint` and survive upgrades:
-
-```bash
-fprintd-enroll && fprintd-verify
-```
-
-PAM asks for the finger first and for the password when that fails or times out. A fingerprint does not
-unlock a keyring that is encrypted with the login password.
 
 Reboot and pick **Hyprland (NixGL)** at the greeter — tuigreet, with NumLock already on.
 

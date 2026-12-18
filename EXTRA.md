@@ -4,11 +4,11 @@ Checkpoint, 2026-12-18.
 
 | # | Task | Status |
 | --- | --- | --- |
-| 1 | Fingerprint packages | Built and published (`04041ea`), **not tried on the laptop** |
-| 2a | Splash logo under the Acer logo | Built and published (`04041ea`, `531e132`), **not tried on the laptop** |
+| 1 | Fingerprint | **Removed** 2026-12-18: the swipe sensor failed most scans, see 1 |
+| 2a | Splash logo under the Acer logo | Published, running on the laptop |
 | 2b | Smaller initramfs | Written, see below |
 | 3 | Login waits and GRUB countdown | Login waits written; GRUB countdown waits on one check |
-| 4 | GRUB theme | Parked |
+| 4 | GRUB theme | Published (`0637940`), running on the laptop; one glitch to check in a VM, see 4 |
 
 The laptop still runs the image from 2026-12-17. Upgrade once, after 2b and 3 are in, and try everything
 together, see [Trying it on the laptop](#trying-it-on-the-laptop).
@@ -19,10 +19,16 @@ The reader is an ELAN `04f3:0c03`, on libfprint's supported list (`elan` driver)
 for it (`with-fingerprint`); only the software was missing, so every `sudo` logged
 `unable to dlopen pam_fprintd.so`.
 
-- `10-packages.sh` installs `fprintd` and `fprintd-pam`.
-- No prints are enrolled. Once per user: `fprintd-enroll && fprintd-verify`.
-- Not tested: whether tuigreet shows the finger prompt properly. PAM asks for the finger before the
-  password.
+- `10-packages.sh` installed `fprintd` and `fprintd-pam` (`04041ea`), and `b7e4edc` turned on
+  `with-fingerprint` in the image.
+- **Removed 2026-12-18.** It is a *swipe* sensor ("ElanTech Fingerprint Sensor (swipe)"). At the greeter
+  it took several attempts before tuigreet fell back to the password. fprintd's journal shows why: the
+  `elan` driver failed the scan with "Calibration failed!" and then "protocol error with the device".
+  The driver calibrates at the start of every scan, so there is nothing to tune, and re-enrolling does
+  not change it.
+- On the laptop: `sudo authselect disable-feature with-fingerprint` (done 2026-12-18), so PAM no longer
+  loads `pam_fprintd`. The one enrolled print is still in `/var/lib/fprint`; `sudo fprintd-delete mshnwq`
+  would remove it, but fprintd is gone from the image, so it can stay as it is.
 
 ## 2a. Splash logo
 
@@ -53,10 +59,8 @@ list, each entry with its reason, and still fails on anything else (`531e132`).
 
 1. `sudo bootc upgrade && systemctl reboot`
 2. Expect the Acer logo with the wordmark below it, then the normal greeter.
-3. Enrol a finger with `fprintd-enroll && fprintd-verify`, log out, and try it at the greeter and with `sudo`.
-4. Run `systemd-analyze` and `systemd-analyze critical-chain greetd.service`, and compare with
+3. Run `systemd-analyze` and `systemd-analyze critical-chain greetd.service`, and compare with
    [Boot time](#3-boot-time).
-5. After 2 minutes logged in, the next reboot should skip the GRUB menu (see 3).
 
 If it goes wrong:
 
@@ -152,6 +156,13 @@ wallpaper, like the greeter. Not tested in a VM, at the user's request; untested
 - `bootc upgrade` and rollback never touch `/boot/grub2`: `ujust grub-theme off` is the undo.
 - Recovery if the menu breaks: `c` at the menu, or a USB stick, then delete `/boot/grub2/custom.cfg`.
 - The hidden-menu timer (`b3a3954`) was reverted in `6948a63`: the menu shows on every boot.
+
+**To check in a VM (next session):** after Enter on an entry, a black box appears in the middle of the
+screen, slightly bigger than the menu, until the kernel takes over. Likely cause, not confirmed: GRUB
+clears the gfxterm *terminal* area to print its boot messages, and `theme.txt` sets no `terminal-box`
+or `terminal-left/top/width/height`, so that area is drawn as a plain black box over the background.
+To try: give the terminal the menu's box images (`terminal-box: "menu_*.png"`), or place it off the
+menu; screenshot the moment after Enter in the VM (`~/VMs/nixbootc`, `shot.sh`).
 
 ## Laptop state
 
