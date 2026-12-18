@@ -181,19 +181,6 @@ replace_unit_line systemd-backlight@.service \
   'Before=sysinit.target shutdown.target' \
   'Before=shutdown.target'
 
-# Hide the GRUB menu after a good boot. grub.cfg's 12_menu_auto_hide only hides
-# it when the previous boot set boot_success=1, which Fedora's
-# grub-boot-success.timer does two minutes into a login. The base image leaves
-# that timer out, so the 3 s menu showed on every boot. Our copy is in
-# system_files. Enabled here under /usr rather than with a preset, which bootc
-# never applies to an existing /etc.
-mkdir -p /usr/lib/systemd/user/timers.target.wants
-ln -sf ../grub-boot-success.timer /usr/lib/systemd/user/timers.target.wants/grub-boot-success.timer
-[[ -x /usr/bin/grub2-set-bootflag && -u /usr/bin/grub2-set-bootflag ]] || {
-  echo "30-services.sh: grub2-set-bootflag is missing or not setuid" >&2
-  exit 1
-}
-
 # Legacy sync point that serializes device probing.
 # https://discourse.ubuntu.com/t/long-boot-time-disable-systemd-udev-settle-service/69391
 # https://askubuntu.com/questions/888010/slow-booting-systemd-udev-settle-service
