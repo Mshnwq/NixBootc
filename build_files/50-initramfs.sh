@@ -17,15 +17,48 @@ img="/usr/lib/modules/${kver}/initramfs.img"
 
 before=$(stat -c %s "$img")
 modules_before="$(lsinitrd --mod "$img")"
+accounts_before="$(lsinitrd -f etc/group "$img" | cut -d: -f1; lsinitrd -f etc/passwd "$img" | cut -d: -f1)"
+
+# dracut copies the accounts the initrd needs by reading /etc/group and
+# /etc/passwd. In this image most system accounts live in /usr/lib/group and
+# /usr/lib/passwd (nss-altfiles), which dracut does not read. Without this the
+# initramfs lost disk, lp, tty, video, render and others, and udev and tmpfiles
+# in the initrd logged "Failed to resolve group" (found in a test VM,
+# 2026-12-18). Show dracut the full lists while it runs, then put /etc back
+# exactly as it was.
+cp -a /etc/group /tmp/group.orig
+cp -a /etc/passwd /tmp/passwd.orig
+restore_accounts() { cp -a /tmp/group.orig /etc/group; cp -a /tmp/passwd.orig /etc/passwd; }
+trap restore_accounts EXIT
+awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /tmp/group.orig /usr/lib/group >> /etc/group
+awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /tmp/passwd.orig /usr/lib/passwd >> /etc/passwd
 
 # --kver is required: dracut would otherwise ask for the build host's kernel.
 dracut --force --no-hostonly --reproducible --kver "$kver" "$img"
 chmod 0600 "$img"
 
+restore_accounts
+trap - EXIT
+
 # Guard. A broken initramfs is an unbootable image, so fail here instead.
 modules="$(lsinitrd --mod "$img")"
 files="$(lsinitrd "$img")"
+accounts="$(lsinitrd -f etc/group "$img" | cut -d: -f1; lsinitrd -f etc/passwd "$img" | cut -d: -f1)"
 fail() { echo "50-initramfs.sh: $*" >&2; exit 1; }
+
+if ! cmp -s /etc/group /tmp/group.orig || ! cmp -s /etc/passwd /tmp/passwd.orig; then
+  fail "/etc/group or /etc/passwd was not restored after dracut"
+fi
+
+# Every group and user the base's initramfs had must still be there, except
+# the NFS client's, which went with the nfs module (61-slim.conf). That module
+# was also what put `nobody` in; systemd synthesizes it anyway.
+expected_gone_accounts=(rpc rpcuser nfsnobody nobody)
+while read -r a; do
+  [[ -n $a ]] || continue
+  [[ " ${expected_gone_accounts[*]} " == *" $a "* ]] && continue
+  grep -qxF -- "$a" <<<"$accounts" || fail "account '$a' was in the base initramfs and is gone"
+done <<<"$accounts_before"
 
 # Nothing the base's initramfs could do may be lost, except what was removed
 # on purpose:
