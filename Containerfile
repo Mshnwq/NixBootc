@@ -21,6 +21,13 @@ ARG SOURCE_IMAGE=fedora-bootc
 ARG SOURCE_SUFFIX=
 ARG SOURCE_TAG=45
 
+# Where the final stage takes the compiled tuigreet and SELinux module from.
+# The default is the `artifacts-build` stage below, so a plain build compiles
+# them. CI passes an image it built from that same stage earlier (see "Greeter
+# artifacts" in .github/workflows/build.yml); the two compile stages are then
+# unused and buildah skips them.
+ARG ARTIFACTS=artifacts-build
+
 # Allow build scripts and the static config tree to be referenced without
 # being copied into the final image
 FROM scratch AS ctx
@@ -44,14 +51,25 @@ FROM ${SOURCE_REGISTRY}/${SOURCE_IMAGE}${SOURCE_SUFFIX}:${SOURCE_TAG} AS selinux
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     /ctx/build_files/build-selinux.sh
 
+# Only the outputs of the two stages above.
+FROM scratch AS artifacts-build
+COPY --from=tuigreet-build /out /tuigreet
+COPY --from=selinux-build /out /selinux
+
+
 # Base Image
 FROM ${SOURCE_REGISTRY}/${SOURCE_IMAGE}${SOURCE_SUFFIX}:${SOURCE_TAG}
 
 # Built artifacts copied in before build.sh; 20-system-files.sh checks the
 # tuigreet binary and loads the SELinux module.
-COPY --from=tuigreet-build /out/tuigreet /usr/bin/tuigreet
-COPY --from=tuigreet-build /out/LICENSE /usr/share/licenses/tuigreet/LICENSE
-COPY --from=selinux-build /out/greetd_kmscon.pp /usr/share/selinux/targeted/greetd_kmscon.pp
+# Copied straight from ${ARTIFACTS} rather than through an alias stage
+# (`FROM ${ARTIFACTS} AS artifacts`): buildah 1.33 removes stage images during
+# cleanup, and an alias of a loaded image failed one CI build that way with
+# "identifier is not an image" after the image was already tagged.
+ARG ARTIFACTS
+COPY --from=${ARTIFACTS} /tuigreet/tuigreet /usr/bin/tuigreet
+COPY --from=${ARTIFACTS} /tuigreet/LICENSE /usr/share/licenses/tuigreet/LICENSE
+COPY --from=${ARTIFACTS} /selinux/greetd_kmscon.pp /usr/share/selinux/targeted/greetd_kmscon.pp
 
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=cache,dst=/var/cache \

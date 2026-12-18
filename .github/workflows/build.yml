@@ -32,28 +32,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint:
-    name: Lint build scripts
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-
-      # The same script you run locally as `preflight`, so CI and local
-      # cannot drift. shellcheck is preinstalled on GitHub's ubuntu runners;
-      # checks needing visudo/just/rpm report as skipped there.
-      - name: Preflight
-        run: ./tools/preflight.sh
-
   build_push:
     name: Build and push image
     runs-on: ubuntu-24.04
-
-    # The jobs used to run concurrently, which meant a red lint job did not stop
-    # an image from being pushed. preflight is offline and finishes in seconds,
-    # so gating on it costs almost nothing and removes the case where a build
-    # publishes over a lint failure nobody looked at.
-    needs: lint
 
     strategy:
       fail-fast: false
@@ -98,11 +79,48 @@ jobs:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
 
-      # This is optional, but if you see that your builds are way too big for the runners, you can enable this by uncommenting the following lines:
+      # The same script you run locally as `preflight`, so CI and local cannot
+      # drift. It runs before anything is built, and a failure stops the job,
+      # so nothing is published over a red lint. It used to be a job of its own
+      # that this one waited for; the check takes 1s, but a second runner cost
+      # 10-15s to start. shellcheck is preinstalled on GitHub's ubuntu runners;
+      # checks needing visudo/just/rpm report as skipped there.
+      - name: Preflight
+        run: ./tools/preflight.sh
+
+      # Deleting the preinstalled toolchains takes 55-95s and frees ~30 GB, but
+      # the runner already has ~89 GB free and this build uses far less than
+      # that. Only clean up when a runner image arrives with too little space.
+      - name: Check build space
+        id: space
+        run: |
+          avail="$(df --output=avail --block-size=1G / | tail -1 | tr -d ' ')"
+          echo "available: ${avail} GB"
+          if (( avail < 40 )); then echo "low=true" >> "${GITHUB_OUTPUT}"; fi
+
       - name: Maximize build space
+        if: steps.space.outputs.low == 'true'
         uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6
-      # - name: Mount BTRFS for podman storage
-      #   uses: ublue-os/container-storage-action@main
+
+      # Root's image store in RAM. Pull, commit and the rechunk are I/O bound
+      # on the runner's disk; measured on the same CPU model, rechunk went from
+      # 53s to 44s, and on a slower-disk runner from 79s to 52s. Peak use is
+      # ~8.5 GB including a cold greeter build, against 16 GB of RAM (tmpfs pages
+      # can also swap). Runners with less RAM keep the store on disk.
+      - name: Keep image storage in memory
+        run: |
+          mem="$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)"
+          if (( mem >= 14 )); then
+            sudo mkdir -p /var/lib/containers
+            sudo mount -t tmpfs -o size=15G,mode=0700 tmpfs /var/lib/containers
+            sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
+            printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' \
+              | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf >/dev/null
+          else
+            echo "::notice::${mem} GB of RAM; image storage stays on disk"
+          fi
+          sudo df -h /var/lib/containers
+          lscpu | grep -E '^(Model name|CPU\(s\))'
 
       - name: Get current date
         id: date
@@ -146,34 +164,129 @@ jobs:
           sep-tags: " "
           sep-annotations: " "
 
+      # tuigreet and the SELinux module are compiled in throwaway stages. They
+      # depend only on the files hashed below, so they are compiled once and
+      # reused: ~80s of toolchain install and cargo.
+      #
+      # INVALIDATION: any change to those files, or a new ISO week (so compiler
+      # and crate-toolchain updates are never more than a week behind), is a
+      # miss. On a miss they are compiled here by the same Containerfile stage.
+      # Nothing but this step's own output can fill the cache: there are no
+      # restore-keys, so a near match is never used, and GitHub does not let a
+      # pull request write entries that main can read.
+      - name: Greeter artifacts key
+        id: artifacts_key
+        env:
+          HASH: ${{ hashFiles('Containerfile', 'build_files/build-tuigreet.sh', 'build_files/tuigreet-wallpaper.patch', 'build_files/build-selinux.sh', 'build_files/selinux/**') }}
+        run: |
+          echo "key=greeter-artifacts-$(date -u +%GW%V)-${HASH}" >> "${GITHUB_OUTPUT}"
+          echo "week=$(date -u +%GW%V)" >> "${GITHUB_OUTPUT}"
+
+      # Downloaded RPMs are kept between runs; repository metadata is not, so
+      # every build still resolves against the current repos exactly as before,
+      # and dnf only uses a cached package whose checksum matches that metadata.
+      # A stale or missing cache only means downloading again.
+      #
+      # Nothing here touches the Containerfile or the image. The cache and a dnf
+      # config that enables it are bind-mounted into each RUN with `--volume`:
+      #   * /run/ci-dnf: the package cache (dnf's system_cachedir);
+      #   * /etc/dnf/dnf.conf: the base image's own file plus keepcache and the
+      #     cachedir, mounted read-only over the original.
+      # "Check the image" below fails the build if either leaves a trace.
+      #
+      # INVALIDATION: a new ISO week starts an empty cache, so it cannot grow
+      # without bound; within a week each run that downloaded something saves.
+      - name: Restore RPM cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rpm-cache
+          key: rpms-${{ steps.artifacts_key.outputs.week }}-${{ github.run_id }}
+          restore-keys: rpms-${{ steps.artifacts_key.outputs.week }}-
+
+      - name: Prepare RPM cache mounts
+        id: rpm_mounts
+        env:
+          SOURCE_SUFFIX: ${{ matrix.source_suffix }}
+        run: |
+          set -euo pipefail
+          arg() { sed -n "s/^ARG $1=//p" Containerfile; }
+          base="$(arg SOURCE_REGISTRY)/$(arg SOURCE_IMAGE)${SOURCE_SUFFIX}:$(arg SOURCE_TAG)"
+          sudo podman pull -q "${base}" >/dev/null
+          sudo podman run --rm "${base}" cat /etc/dnf/dnf.conf > dnf-base.conf
+          ci='keepcache=True\nsystem_cachedir=/run/ci-dnf'
+          if grep -q '^\[main\]' dnf-base.conf; then
+            sed "/^\[main\]/a ${ci}" dnf-base.conf > dnf-ci.conf
+          else
+            { printf "[main]\n${ci}\n"; cat dnf-base.conf; } > dnf-ci.conf
+          fi
+          diff dnf-base.conf dnf-ci.conf || true
+          mkdir -p rpm-cache
+          echo "rpms_before=$(find rpm-cache -name '*.rpm' | wc -l)" >> "${GITHUB_OUTPUT}"
+          echo "args=--volume ${PWD}/rpm-cache:/run/ci-dnf:rw --volume ${PWD}/dnf-ci.conf:/etc/dnf/dnf.conf:ro" >> "${GITHUB_OUTPUT}"
+
+      - name: Greeter artifacts cache
+        id: artifacts_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: greeter-artifacts.tar
+          key: ${{ steps.artifacts_key.outputs.key }}
+
+      - name: Build greeter artifacts
+        if: steps.artifacts_cache.outputs.cache-hit != 'true'
+        env:
+          SOURCE_SUFFIX: ${{ matrix.source_suffix }}
+        run: |
+          set -euo pipefail
+          sudo buildah build --format oci --jobs 2 --target artifacts-build \
+            ${{ steps.rpm_mounts.outputs.args }} \
+            --build-arg "SOURCE_SUFFIX=${SOURCE_SUFFIX}" \
+            --tag localhost/greeter-artifacts:ci --file ./Containerfile .
+          sudo podman save --format oci-archive -o greeter-artifacts.tar localhost/greeter-artifacts:ci
+          sudo chown "$(id -u):$(id -g)" greeter-artifacts.tar
+
+      # Built as root so that build, rechunk and push share ONE image store.
+      # rpm-ostree needs root, and the previous rootless build had to be saved
+      # to a tarball and loaded into root's store, then back again to be
+      # pushed: ~100s of copying the same bytes.
+      #
+      # --format oci: fedora-bootc is an OCI image. Building as docker schema2
+      # made buildah recompress all 65 base layers, changing every digest. The
+      # rechunk below re-derives the layers anyway, but this still matters for
+      # the intermediate image rpm-ostree reads and for the media types.
       - name: Build Image
         id: build_image
-        uses: redhat-actions/buildah-build@7a95fa7ee0f02d552a32753e7414641a04307056 # v2
-        with:
-          containerfiles: |
-            ./Containerfile
-          # Postfix image name with -custom to make it a little more descriptive
-          # Syntax: https://docs.github.com/en/actions/learn-github-actions/expressions#format
-          image: ${{ env.IMAGE_NAME }}
-          tags: ${{ steps.metadata.outputs.tags }}
-          labels: ${{ steps.metadata.outputs.labels }}
-          # fedora-bootc is an OCI image. Building as docker schema2 made
-          # buildah recompress all 65 base layers, changing every digest, so
-          # the published image shared ZERO layers with its own base -- anyone
-          # who already had fedora-bootc still downloaded the whole thing, and
-          # bootc upgrade deltas were worse. Staying OCI keeps base layers
-          # byte-identical. (base-main is docker schema2, so this never showed
-          # up on the minimal branches.)
-          #
-          # NOTE: the "Rechunk image" step below re-derives every layer from
-          # the merged tree, so the PUBLISHED image no longer carries the
-          # base's layers byte-identically either way. This setting still
-          # matters for the intermediate image rpm-ostree reads, and for the
-          # media types, so it stays -- but the sharing argument above now
-          # applies only up to the rechunk.
-          oci: true
-          build-args: |
-            SOURCE_SUFFIX=${{ matrix.source_suffix }}
+        env:
+          TAGS: ${{ steps.metadata.outputs.tags }}
+          LABELS: ${{ steps.metadata.outputs.labels }}
+          SOURCE_SUFFIX: ${{ matrix.source_suffix }}
+        run: |
+          set -euo pipefail
+          args=()
+          for t in ${TAGS}; do args+=(--tag "localhost/${IMAGE_NAME}:${t}"); done
+          while IFS= read -r label; do
+            if [[ -n ${label} ]]; then args+=(--label "${label}"); fi
+          done <<<"${LABELS}"
+          sudo podman load -i greeter-artifacts.tar
+          sudo buildah build --format oci \
+            ${{ steps.rpm_mounts.outputs.args }} \
+            --build-arg "SOURCE_SUFFIX=${SOURCE_SUFFIX}" \
+            --build-arg ARTIFACTS=localhost/greeter-artifacts:ci \
+            --file ./Containerfile "${args[@]}" .
+
+      # The greeter may have been compiled against an earlier base of the same
+      # Fedora release, so prove it still runs on this one. A missing library
+      # would otherwise only show up as a dead login screen.
+      - name: Check the image
+        env:
+          TAGS: ${{ steps.metadata.outputs.tags }}
+        run: |
+          set -euo pipefail
+          # The RPM cache mounts must leave nothing behind.
+          sudo podman run --rm "localhost/${IMAGE_NAME}:${TAGS%% *}" \
+            sh -euc '! test -e /run/ci-dnf; cat /etc/dnf/dnf.conf' > dnf-image.conf
+          cmp dnf-base.conf dnf-image.conf
+          sudo podman run --rm "localhost/${IMAGE_NAME}:${TAGS%% *}" \
+            bash -euc 'ldd /usr/bin/tuigreet; ! ldd /usr/bin/tuigreet | grep -q "not found"; tuigreet --version'
 
       # Re-derive the layer set from the merged filesystem.
       #
@@ -191,13 +304,8 @@ jobs:
       # which is the script that measured it.
       #
       # ubuntu-24.04 has no rpm-ostree, so it runs inside fedora-bootc against
-      # the host's root containers-storage. Verified locally to produce a
-      # digest byte-identical to a host-native run.
-      #
-      # buildah-build writes to the ROOTLESS store and push-to-registry reads
-      # from it, but rpm-ostree needs root -- hence the save/load round trips.
-      # Tarballs are deleted immediately; "Maximize build space" above provides
-      # the headroom.
+      # the host's root containers-storage, which already holds both the image
+      # and the fedora-bootc base it was built from.
       #
       # NO SILENT FALLBACK: if any of this fails the job fails and nothing is
       # published, leaving the previous image live. Pushing the un-rechunked
@@ -211,10 +319,6 @@ jobs:
           SRC="localhost/${IMAGE_NAME}:${FIRST_TAG}"
           DST="localhost/${IMAGE_NAME}:rechunked"
 
-          podman save --format oci-archive -o /tmp/pre.tar "${SRC}"
-          sudo podman load -i /tmp/pre.tar
-          rm -f /tmp/pre.tar
-
           sudo podman run --rm --privileged --security-opt label=disable \
             -v /var/lib/containers/storage:/var/lib/containers/storage \
             quay.io/fedora/fedora-bootc:45 \
@@ -226,18 +330,8 @@ jobs:
           # Cheap insurance against publishing something that will not boot.
           sudo podman run --rm "${DST}" bootc container lint
 
-          sudo podman save --format oci-archive -o /tmp/post.tar "${DST}"
-          sudo chown "$(id -u):$(id -g)" /tmp/post.tar
-          LOADED="$(podman load -i /tmp/post.tar | sed -n 's/^Loaded image: *//p' | head -1)"
-          rm -f /tmp/post.tar
-          test -n "${LOADED}"
-
-          # Re-point every tag the push step will look for at the rechunked
-          # image, replacing the originals in the rootless store.
-          for t in ${{ steps.metadata.outputs.tags }}; do
-            podman tag "${LOADED}" "localhost/${IMAGE_NAME}:${t}"
-          done
-          podman images "localhost/${IMAGE_NAME}"
+          sudo podman images "localhost/${IMAGE_NAME}"
+          df -h /   # keep an eye on the 40 GB floor in "Check build space"
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
@@ -247,19 +341,98 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # podman remembers which compressed layer in the registry corresponds to
+      # which uncompressed layer, so on later pushes it can see a layer is
+      # already there without recompressing it (~60s on a fresh runner). That
+      # memory is one small sqlite file; it is restored here and saved after the
+      # push.
+      #
+      # It only decides whether a layer is re-sent. The layers that end up in
+      # the registry, and their digests, are the same with or without it: a
+      # missing, stale or corrupt file just means a full push, as before.
+      # Newest entry wins (restore-keys); every run saves its own.
+      - name: Restore registry blob memory
+        id: blobinfo
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: blobinfo
+          key: blobinfo-${{ github.run_id }}
+          restore-keys: blobinfo-
+
+      - name: Seed podman blob memory
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && steps.blobinfo.outputs.cache-matched-key != ''
+        run: |
+          sudo mkdir -p /var/lib/containers/cache
+          # The database and its WAL/SHM companions travel together, or the
+          # most recent writes are lost.
+          sudo cp blobinfo/blob-info-cache-v1.sqlite* /var/lib/containers/cache/ || true
+          ls -l /var/lib/containers/cache/ 2>/dev/null || sudo ls -l /var/lib/containers/cache/
+
+      # One upload, then the other tags are pointed at that digest inside the
+      # registry instead of pushing the same image once per tag.
       - name: Push To GHCR
-        uses: redhat-actions/push-to-registry@5ed88d269cf581ea9ef6dd6806d01562096bee9c # v2
         if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
         id: push
         env:
-          REGISTRY_USER: ${{ github.actor }}
-          REGISTRY_PASSWORD: ${{ github.token }}
+          TAGS: ${{ steps.metadata.outputs.tags }}
+        run: |
+          set -euo pipefail
+          REPO="${IMAGE_REGISTRY}/${IMAGE_NAME}"
+          AUTH="${HOME}/.docker/config.json"
+          read -r first rest <<<"${TAGS}"
+          sudo podman push --authfile "${AUTH}" --digestfile /tmp/digest \
+            "localhost/${IMAGE_NAME}:rechunked" "docker://${REPO}:${first}"
+          digest="$(cat /tmp/digest)"
+          for t in ${rest}; do
+            skopeo copy --authfile "${AUTH}" --preserve-digests \
+              "docker://${REPO}@${digest}" "docker://${REPO}:${t}"
+          done
+          # Every tag must resolve to what was just built.
+          for t in ${TAGS}; do
+            test "$(skopeo inspect --authfile "${AUTH}" --format '{{.Digest}}' "docker://${REPO}:${t}")" = "${digest}"
+          done
+          echo "digest=${digest}" >> "${GITHUB_OUTPUT}"
+
+      - name: Save registry blob memory
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && success()
+        run: |
+          # Optional by design: without it the next push is slower, not wrong.
+          # A failure is still reported, as a warning on the run.
+          mkdir -p blobinfo
+          # The glob must expand as root: /var/lib/containers/cache is 0700.
+          if sudo sh -c 'cp /var/lib/containers/cache/blob-info-cache-v1.sqlite* blobinfo/'; then
+            sudo chown -R "$(id -u):$(id -g)" blobinfo
+            ls -l blobinfo
+          else
+            echo "::warning::registry blob memory not saved; the next push will recompress every layer"
+          fi
+
+      - name: Store registry blob memory
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          registry: ${{ env.IMAGE_REGISTRY }}
-          image: ${{ env.IMAGE_NAME }}
-          tags: ${{ steps.metadata.outputs.tags }}
-          username: ${{ env.REGISTRY_USER }}
-          password: ${{ env.REGISTRY_PASSWORD }}
+          path: blobinfo
+          key: blobinfo-${{ github.run_id }}
+
+      - name: Prune RPM cache
+        id: rpm_prune
+        run: |
+          set -euo pipefail
+          sudo chown -R "$(id -u):$(id -g)" rpm-cache
+          # Keep packages only; metadata is always fetched fresh.
+          find rpm-cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
+          after="$(find rpm-cache -name '*.rpm' | wc -l)"
+          before="${{ steps.rpm_mounts.outputs.rpms_before }}"
+          echo "rpm cache: ${before} -> ${after} packages, $(du -sh rpm-cache | cut -f1)"
+          if (( after > before )); then echo "changed=true" >> "${GITHUB_OUTPUT}"; fi
+
+      - name: Store RPM cache
+        if: steps.rpm_prune.outputs.changed == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: rpm-cache
+          key: rpms-${{ steps.artifacts_key.outputs.week }}-${{ github.run_id }}
 
       # This section is optional and only needs to be enabled if you plan on distributing
       - name: Install Cosign
