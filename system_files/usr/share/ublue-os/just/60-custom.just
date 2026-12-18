@@ -323,3 +323,21 @@ setup-waydroid ACTION="" SYSTEM="":
       shopt -u nullglob
       echo ":: reset. 'ujust setup-waydroid init' starts over."
     fi
+
+
+# GRUB menu: shown for 2 s on every boot, themed from the login screen's pywal
+# palette and wallpaper (/var/lib/greetd-pywal, written by the dotfiles).
+# After the first `ujust grub-theme`, every wal run re-themes it on its own.
+#   ujust grub-theme          install it, or rebuild it now
+#   ujust grub-theme off      back to the plain menu and grub.cfg's timeout
+#   ujust grub-theme status
+# A bootc upgrade never touches /boot, so this is not undone by a rollback:
+# use `off`. Details: /usr/libexec/mshnwq-os/grub-theme.
+grub-theme ACTION="apply":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ACTION}}" in
+      apply|off) sudo /usr/libexec/mshnwq-os/grub-theme "{{ACTION}}" ;;
+      status) /usr/libexec/mshnwq-os/grub-theme status ;;
+      *) echo "usage: ujust grub-theme [apply|off|status]" >&2; exit 2 ;;
+    esac

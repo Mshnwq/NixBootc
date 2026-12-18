@@ -95,6 +95,11 @@ systemctl enable tailscaled
 # session), and `ujust boost` makes the opt-out a single command.
 systemctl enable cpu-power.service
 
+# GRUB theme updates after every wal run (/usr/libexec/mshnwq-os/grub-theme).
+# Enabled for every machine, but it only touches /boot where someone ran
+# `ujust grub-theme` first: grub-theme.service needs /boot/grub2/custom.cfg.
+systemctl enable grub-theme.path
+
 # mDNS/DNS-SD off. avahi-daemon was enabled by the base and listening on
 # 0.0.0.0:5353 and [::]:5353, which is a service advertised to every network
 # this laptop joins in exchange for `.local` name resolution nothing here uses.

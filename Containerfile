@@ -51,10 +51,17 @@ FROM ${SOURCE_REGISTRY}/${SOURCE_IMAGE}${SOURCE_SUFFIX}:${SOURCE_TAG} AS selinux
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     /ctx/build_files/build-selinux.sh
 
-# Only the outputs of the two stages above.
+# JetBrains Mono as GRUB .pf2 fonts for the GRUB theme. grub2-mkfont and the
+# font package stay out of the final image.
+FROM ${SOURCE_REGISTRY}/${SOURCE_IMAGE}${SOURCE_SUFFIX}:${SOURCE_TAG} AS grub-fonts-build
+RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
+    /ctx/build_files/build-grub-fonts.sh
+
+# Only the outputs of the three stages above.
 FROM scratch AS artifacts-build
 COPY --from=tuigreet-build /out /tuigreet
 COPY --from=selinux-build /out /selinux
+COPY --from=grub-fonts-build /out /grub-fonts
 
 
 # Base Image
@@ -70,6 +77,7 @@ ARG ARTIFACTS
 COPY --from=${ARTIFACTS} /tuigreet/tuigreet /usr/bin/tuigreet
 COPY --from=${ARTIFACTS} /tuigreet/LICENSE /usr/share/licenses/tuigreet/LICENSE
 COPY --from=${ARTIFACTS} /selinux/greetd_kmscon.pp /usr/share/selinux/targeted/greetd_kmscon.pp
+COPY --from=${ARTIFACTS} /grub-fonts/ /usr/share/mshnwq-os/grub/fonts/
 
 RUN --mount=type=bind,from=ctx,source=/,target=/ctx \
     --mount=type=cache,dst=/var/cache \

@@ -134,14 +134,24 @@ the line is not there exactly once.
 
 ## 4. GRUB theme
 
-Parked. The full notes are in `GRUB.md` in the dotfiles. Option A there (a fixed theme, loaded from
-`custom.cfg`) still holds: ship the theme in this image, and copy it to `/boot` with a `ujust` recipe,
-because `bootc upgrade` does not touch `/boot/grub2`. It would be visible for only 1 to 3 s.
+Built 2026-12-18, Option B in `GRUB.md` in the dotfiles: the menu follows the pywal palette and
+wallpaper, like the greeter. Not tested in a VM, at the user's request; untested on the laptop until
+`ujust grub-theme` is run.
 
-Those notes are out of date on two points:
+| Piece | Where |
+|---|---|
+| Inputs, written by the user's wal hook | `/var/lib/greetd-pywal/{colors,grub.ppm,wall.ppm}`; `grub.ppm` (1920x1080) comes from `programs/greetd.nix` in the dotfiles |
+| Root script: validates, encodes the PNGs, writes `theme.txt` | `/usr/libexec/mshnwq-os/grub-theme apply / off / status` |
+| GRUB side, the only switch | `/boot/grub2/custom.cfg`: 2 s menu on every boot, theme only if every file loads |
+| Theme files | `/boot/grub2/themes/nixbootc/` |
+| Fonts | JetBrains Mono as `.pf2`, made in the `grub-fonts-build` stage (`build-grub-fonts.sh`) |
+| Automatic updates | `grub-theme.path` watches `/var/lib/greetd-pywal`; does nothing until `ujust grub-theme` has run once |
+| Commands | `ujust grub-theme`, `ujust grub-theme off`, `ujust grub-theme status` |
 
-- Arch and Ubuntu are gone from the disk and from the menu.
-- `grub2-mkconfig` does not work here: `grub2-probe` fails on the composefs root.
+- `/boot` must be read-write. It is on the laptop (its `/etc/fstab`), not on a fresh bootc install.
+- `bootc upgrade` and rollback never touch `/boot/grub2`: `ujust grub-theme off` is the undo.
+- Recovery if the menu breaks: `c` at the menu, or a USB stick, then delete `/boot/grub2/custom.cfg`.
+- The hidden-menu timer (`b3a3954`) was reverted in `6948a63`: the menu shows on every boot.
 
 ## Laptop state
 

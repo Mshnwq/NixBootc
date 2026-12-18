@@ -1,0 +1,8 @@
+[Unit]
+Description=Rebuild the GRUB theme from the login screen palette
+Documentation=file:/usr/libexec/mshnwq-os/grub-theme
+ConditionPathExists=/boot/grub2/custom.cfg
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mshnwq-os/grub-theme apply --auto

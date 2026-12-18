@@ -177,7 +177,7 @@ jobs:
       - name: Greeter artifacts key
         id: artifacts_key
         env:
-          HASH: ${{ hashFiles('Containerfile', 'build_files/build-tuigreet.sh', 'build_files/tuigreet-wallpaper.patch', 'build_files/build-selinux.sh', 'build_files/selinux/**') }}
+          HASH: ${{ hashFiles('Containerfile', 'build_files/build-tuigreet.sh', 'build_files/tuigreet-wallpaper.patch', 'build_files/build-selinux.sh', 'build_files/selinux/**', 'build_files/build-grub-fonts.sh') }}
         run: |
           echo "key=greeter-artifacts-$(date -u +%GW%V)-${HASH}" >> "${GITHUB_OUTPUT}"
           echo "week=$(date -u +%GW%V)" >> "${GITHUB_OUTPUT}"

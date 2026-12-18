@@ -1,0 +1,13 @@
+# Re-theme the GRUB menu after every wal run. The pywal hook in the dotfiles
+# writes the login screen's palette and wallpaper into this directory; it runs
+# as the user and cannot write /boot itself. grub-theme only updates a theme
+# that `ujust grub-theme` installed.
+[Unit]
+Description=Watch the login screen palette for the GRUB theme
+
+[Path]
+PathChanged=/var/lib/greetd-pywal
+Unit=grub-theme.service
+
+[Install]
+WantedBy=paths.target
