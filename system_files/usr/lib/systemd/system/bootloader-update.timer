@@ -1,0 +1,14 @@
+# bootupd's bootloader-update.service is WantedBy=multi-user.target, so its
+# `bootupctl update` (0.94 s on the laptop, every boot) ran in the middle of
+# boot although it only has work to do after an image update brought a newer
+# bootloader. build_files/30-services.sh takes the service off
+# multi-user.target and enables this timer instead.
+[Unit]
+Description=Update bootloader, two minutes after boot
+
+[Timer]
+OnBootSec=2min
+Unit=bootloader-update.service
+
+[Install]
+WantedBy=timers.target
