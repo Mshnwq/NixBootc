@@ -250,3 +250,31 @@ for g in zram-generator nfsroot-generator nfs-server-generator rpc-pipefs-genera
     echo "skip: generator $g is not present on this base"
   fi
 done
+
+# Measured-boot units. Each one runs only with ConditionSecurity=measured-os
+# (pcrlock.socket: measured-uki), a boot through systemd-stub that measured
+# the OS into the TPM. GRUB never does that, so all of them are skipped on
+# every boot. A skipped unit still waits for its After= dependencies, though,
+# and these are After=tpm2.target, which waits for udev to find /dev/tpm0
+# during coldplug. Through systemd-pcrphase-sysinit (Before=basic.target) and
+# systemd-pcrphase (Before=systemd-user-sessions, so greetd) that put the TPM
+# device on the boot path: basic.target at 5.07 s, right after tpm2.target at
+# 5.06 s, once the disks no longer held local-fs.target back (laptop,
+# 2026-12-19, after 70-mshnwq-db-persist.rules). Masked, they and their
+# ordering go. The build fails if one of them stops being measured-boot only,
+# so a unit that would really run is never masked by this list.
+# A move to a signed UKI with measured boot has to unmask them.
+for u in systemd-pcrphase-sysinit.service systemd-pcrphase.service \
+         systemd-pcrmachine.service systemd-pcrproduct.service \
+         systemd-pcrlogin@.service systemd-tpm2-setup-early.service \
+         systemd-tpm2-setup.service systemd-pcrextend.socket systemd-pcrlock.socket; do
+  if [[ -z "$(systemctl list-unit-files --no-legend "$u" 2>/dev/null)" ]]; then
+    echo "skip: ${u} is not present on this base"
+    continue
+  fi
+  if ! grep -qxE 'ConditionSecurity=measured-(os|uki)' "/usr/lib/systemd/system/${u}"; then
+    echo "30-services.sh: ${u} no longer has ConditionSecurity=measured-os/uki" >&2
+    exit 1
+  fi
+  systemctl mask "$u"
+done
