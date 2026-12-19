@@ -100,6 +100,10 @@ for f in usr/lib/udev/rules.d/64-btrfs.rules \
   grep -qF "$f" <<<"$files" || fail "$f is missing"
 done
 grep -qE '/i915\.ko' <<<"$files" || fail "i915 is missing"
+# Keeps the disks known across the switch to the real root (62-udev-db-persist.conf).
+cmp /ctx/system_files/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules \
+  "$unpacked/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules" ||
+  fail "70-mshnwq-db-persist.rules in the initramfs is not the one in system_files"
 
 # 61-slim.conf trims kernel modules by name and filesystem list. These must
 # survive it: the drivers that find and open a root disk on this laptop, in a

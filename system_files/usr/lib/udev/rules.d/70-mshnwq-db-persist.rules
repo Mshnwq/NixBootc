@@ -1,0 +1,18 @@
+# Keep the udev records of filesystem partitions across the switch to the real
+# root. Shipped in the initramfs by dracut.conf.d/62-udev-db-persist.conf.
+#
+# The initrd finds every partition of the boot disk, but initrd-udevadm-cleanup-db
+# deletes udev's database right before the switch. systemd in the real root
+# then treated sdb6 (/var), sdb3 (/boot) and sdb2 (/boot/efi) as unknown until
+# its own udevd had processed them again: /var mounted 0.35 s after udevd
+# started, and fsck and /boot waited behind it (laptop, 2026-12-19).
+# db_persist makes the cleanup keep those records, as 10-dm.rules and
+# 63-md-raid-arrays.rules already do for device-mapper and RAID devices. The
+# real root's coldplug still processes the devices again and updates them.
+#
+# After 60-persistent-storage.rules (ID_FS_TYPE) and 64-btrfs.rules
+# (SYSTEMD_READY for multi-device btrfs).
+ACTION!="add|change", GOTO="mshnwq_db_persist_end"
+SUBSYSTEM!="block", GOTO="mshnwq_db_persist_end"
+ENV{ID_FS_TYPE}=="btrfs|ext4|vfat|xfs", OPTIONS+="db_persist"
+LABEL="mshnwq_db_persist_end"
