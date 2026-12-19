@@ -47,8 +47,9 @@ it and puts `watermark.png` below. Bazzite does the same with its own PNG.
 | `README.md` | documents both features |
 
 `50-initramfs.sh` fails the build if a dracut module from the base's initramfs is lost, if btrfs, ostree,
-bootc, plymouth or i915 is missing, or if nouveau gets in. btrfs matters more now, see
-[Laptop state](#laptop-state).
+bootc or plymouth is missing, or if nouveau gets in. btrfs matters more now, see
+[Laptop state](#laptop-state). (It also required i915 until 2026-12-19; i915 is now left out on purpose
+so the splash stays on simpledrm through the initrd, see `60-splash.conf`.)
 
 The first CI build of this failed. `nvmf` (root over NVMe-over-Fabrics) was gone from the rebuilt
 initramfs: dracut includes it only when `nvme` is installed, and `44-strip-base.sh` removes `nvme-cli`.
