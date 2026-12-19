@@ -122,6 +122,7 @@ Everything below is the same either way.
             ├─ 40-nix.sh               stage the Determinate Nix installer
             ├─ 44-strip-base.sh        remove 562 MiB the base ships, then GUARD
             ├─ 45-slim.sh              strip translations, docs, caches
+            ├─ 47-hwdb.sh              hardware database into /usr, out of /etc
             └─ 50-initramfs.sh         rebuild the initramfs with the splash, then GUARD
             │
             ▼
@@ -966,6 +967,7 @@ immediately if it ever leaves this machine.
 │   ├── 40-nix.sh                 #   stages the Determinate Nix installer
 │   ├── 44-strip-base.sh          #   removes base packages, with a boot guard
 │   ├── 45-slim.sh                #   strips locales + firmware this card cannot load
+│   ├── 47-hwdb.sh                #   hwdb.bin in /usr: no hwdb rebuild after updates
 │   └── 50-initramfs.sh           #   initramfs with the boot splash, with a guard
 ├── system_files/                 # static config, copied verbatim into the image
 │   ├── etc/                      #   greetd, sudoers, systemd drop-ins, Wi-Fi backend
