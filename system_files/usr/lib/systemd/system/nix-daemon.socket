@@ -1,0 +1,16 @@
+# From Determinate Nix's own unit (the profile's lib/systemd/system), shipped in
+# the image instead of linked from /etc into /nix: /nix is not mounted when
+# systemd first reads its units, so the installer's links made it run a full
+# daemon-reload after nix.mount on every boot (`ujust nix-units-from-image`).
+# Unchanged. Without Nix installed, ConditionPathIsReadWrite skips it.
+[Unit]
+Description=Nix Daemon Socket
+Before=multi-user.target
+RequiresMountsFor=/nix/store
+ConditionPathIsReadWrite=/nix/var/nix/daemon-socket
+
+[Socket]
+ListenStream=/nix/var/nix/daemon-socket/socket
+
+[Install]
+WantedBy=sockets.target

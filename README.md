@@ -598,6 +598,16 @@ upgrades. It is preconfigured with `trusted-users = root @wheel`, XDG base direc
 for `devenv`, `hyprland`, `yazi` and `nix-community` — so Hyprland is fetched prebuilt rather than
 compiled locally, and `sops-install-secrets` comes from `nix-community` rather than being rebuilt.
 
+#### The daemon's units come from the image
+
+The installer links `nix-daemon.service` and `nix-daemon.socket` from `/etc/systemd/system` into `/nix`,
+which is not mounted yet when systemd first reads its units. To make up for that it adds
+`ensure-symlinked-units-resolve.service`, which runs a full `daemon-reload` once `/nix` is up: 0.3–0.8 s on
+every boot, with later mounts waiting on it. The image ships both units in `/usr/lib/systemd/system`
+instead (`ExecStart` through the default profile, so no store path), and `install-nix` finishes with
+`ujust nix-units-from-image`, which removes the installer's links and disables that service. A machine
+that installed Nix before the image shipped the units needs that recipe run once by hand.
+
 #### Adding a cache later — the list does not re-apply itself
 
 The installer writes those settings **once**, into `/etc/nix/nix.custom.conf`.
