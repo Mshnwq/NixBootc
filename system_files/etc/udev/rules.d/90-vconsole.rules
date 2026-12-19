@@ -1,0 +1,14 @@
+# Empty on purpose: overrides systemd's /usr/lib/udev/rules.d/90-vconsole.rules.
+#
+# That rule restarts systemd-vconsole-setup.service whenever a vtcon device
+# appears. Here that happens when plymouth quits and fbcon takes over the
+# console, right before greetd starts; greetd is ordered after
+# systemd-vconsole-setup (greetd.service.d/10-numlock.conf), so it waited for
+# the rerun: 0.21 s of vconsole-setup, greetd up ~0.4 s later than on boots
+# where the restart missed it.
+#
+# What is lost: KEYMAP="us" is the kernel's built-in map already, and text
+# VTs are kmscon (autovt@ -> kmsconvt@), which draws its own font. Only the
+# bare kernel console (an emergency shell) keeps the kernel font instead of
+# FONT= from /etc/vconsole.conf. systemd-vconsole-setup still runs once at
+# boot as usual.
