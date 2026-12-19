@@ -1,0 +1,11 @@
+# systemd stops reacting to mount-table changes for the rest of a second once
+# it has seen 5 in that second, and holds back starting any .mount unit until
+# then. The initrd's first services (each gets a /run/credentials mount) use
+# up those 5 at once, so sysroot.mount sat ready for 0.35-0.6 s on every boot.
+#
+# PID 1 reads this variable from its environment; the kernel passes command-line
+# entries of the form NAME=value (no dot) to it as environment variables, in
+# the initrd and again after switch-root. Measured with a test boot: fsck-root
+# done -> "Mounting sysroot" went from ~400 ms to 4 ms. A burst of 20 was still
+# crossed once inside the initrd, so 50.
+kargs = ["SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST=50"]
