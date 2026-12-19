@@ -202,3 +202,21 @@ replace_unit_line systemd-backlight@.service \
 # https://discourse.ubuntu.com/t/long-boot-time-disable-systemd-udev-settle-service/69391
 # https://askubuntu.com/questions/888010/slow-booting-systemd-udev-settle-service
 systemctl mask systemd-udev-settle.service
+
+# Started at boot by the preset, D-Bus activated on first use. Both are
+# Type=dbus and WantedBy=graphical.target, so the target waited for them, and
+# they started with ~20 other services right after basic.target (udisks2
+# 0.88 s, accounts-daemon 1.06 s on the laptop, 2026-12-19). Nothing here
+# needs them at boot: tuigreet does not use AccountsService and nothing
+# automounts through udisks. Their D-Bus activation files stay, so the first
+# client that asks starts them.
+# upower stays enabled: nothing in the session is sure to call it, and its
+# CriticalPowerAction only runs if the daemon is up.
+disable_if_present accounts-daemon.service
+disable_if_present udisks2.service
+
+# bootupd's bootloader update, every boot, 0.94 s. It only has work to do
+# after an update brought a newer bootloader, so it moves to a timer two
+# minutes after boot (system_files/usr/lib/systemd/system/bootloader-update.timer).
+disable_if_present bootloader-update.service
+systemctl enable bootloader-update.timer
