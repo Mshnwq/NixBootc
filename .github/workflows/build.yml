@@ -26,6 +26,8 @@ env:
   IMAGE_NAME: "${{ github.event.repository.name }}" # output image name, usually same as repo name
   IMAGE_REGISTRY: "ghcr.io/${{ github.repository_owner }}" # do not edit
   DEFAULT_TAG: "latest"
+  # Where the RPM cache is bind-mounted during the build; see "Restore RPM cache".
+  RPM_CACHE_TARGET: /usr/games
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref || github.run_id }}-${{ inputs.brand_name}}-${{ inputs.stream_name }}
@@ -79,6 +81,57 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
 
+      # Root's image store in RAM. Pull, commit and the rechunk are I/O bound
+      # on the runner's disk; measured on the same CPU model, rechunk went from
+      # 53s to 44s, and on a slower-disk runner from 79s to 52s. Peak use is
+      # ~8.5 GB including a cold greeter build, against 16 GB of RAM (tmpfs pages
+      # can also swap). Runners with less RAM keep the store on disk.
+      - name: Keep image storage in memory
+        run: |
+          mem="$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)"
+          if (( mem >= 14 )); then
+            sudo mkdir -p /var/lib/containers
+            sudo mount -t tmpfs -o size=15G,mode=0700 tmpfs /var/lib/containers
+            sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
+            printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' \
+              | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf >/dev/null
+          else
+            echo "::notice::${mem} GB of RAM; image storage stays on disk"
+          fi
+          sudo df -h /var/lib/containers
+          lscpu | grep -E '^(Model name|CPU\(s\))'
+
+      # The base image takes 12-15s to pull and nothing before the build
+      # needs it, so the pull runs in the background from here while the
+      # preflight, metadata and cache steps run. "Prepare RPM cache mounts"
+      # waits for it and fails the job if it failed. Only the pull overlaps;
+      # nothing is built before the preflight has passed.
+      - name: Start pulling the base image
+        env:
+          SOURCE_SUFFIX: ${{ matrix.source_suffix }}
+        run: |
+          set -euo pipefail
+          arg() { sed -n "s/^ARG $1=//p" Containerfile; }
+          base="$(arg SOURCE_REGISTRY)/$(arg SOURCE_IMAGE)${SOURCE_SUFFIX}:$(arg SOURCE_TAG)"
+          echo "BASE_IMAGE=${base}" >> "${GITHUB_ENV}"
+          # The exit status lands in a file: the step ends long before the
+          # pull does, and a root-owned process cannot be waited on from here.
+          # The subshell's own stdin/stdout/stderr are detached too: while it
+          # held the step's output pipe, the runner kept this step open for
+          # about 5s of the pull.
+          ( set +e; timeout 900 sudo podman pull -q "${base}" > "${RUNNER_TEMP}/base-pull.log" 2>&1
+            echo $? > "${RUNNER_TEMP}/base-pull.rc" ) < /dev/null > /dev/null 2>&1 &
+
+      # This section is optional and only needs to be enabled if you plan on distributing
+      # Installed here, while the base image pull runs in the background:
+      # "Prepare RPM cache mounts" waits for that pull anyway, so these
+      # seconds come off the job instead of being added after the push.
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad # v4.0.0
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        with:
+          cosign-release: "v2.6.1"
+
       # The same script you run locally as `preflight`, so CI and local cannot
       # drift. It runs before anything is built, and a failure stops the job,
       # so nothing is published over a red lint. It used to be a job of its own
@@ -101,26 +154,6 @@ jobs:
       - name: Maximize build space
         if: steps.space.outputs.low == 'true'
         uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6
-
-      # Root's image store in RAM. Pull, commit and the rechunk are I/O bound
-      # on the runner's disk; measured on the same CPU model, rechunk went from
-      # 53s to 44s, and on a slower-disk runner from 79s to 52s. Peak use is
-      # ~8.5 GB including a cold greeter build, against 16 GB of RAM (tmpfs pages
-      # can also swap). Runners with less RAM keep the store on disk.
-      - name: Keep image storage in memory
-        run: |
-          mem="$(awk '/MemTotal/ {print int($2 / 1048576)}' /proc/meminfo)"
-          if (( mem >= 14 )); then
-            sudo mkdir -p /var/lib/containers
-            sudo mount -t tmpfs -o size=15G,mode=0700 tmpfs /var/lib/containers
-            sudo mkdir -p /var/lib/containers/tmp /etc/containers/containers.conf.d
-            printf '[engine]\nimage_copy_tmp_dir = "/var/lib/containers/tmp"\n' \
-              | sudo tee /etc/containers/containers.conf.d/50-ci-tmp.conf >/dev/null
-          else
-            echo "::notice::${mem} GB of RAM; image storage stays on disk"
-          fi
-          sudo df -h /var/lib/containers
-          lscpu | grep -E '^(Model name|CPU\(s\))'
 
       - name: Get current date
         id: date
@@ -182,17 +215,33 @@ jobs:
           echo "key=greeter-artifacts-$(date -u +%GW%V)-${HASH}" >> "${GITHUB_OUTPUT}"
           echo "week=$(date -u +%GW%V)" >> "${GITHUB_OUTPUT}"
 
-      # Downloaded RPMs are kept between runs; repository metadata is not, so
-      # every build still resolves against the current repos exactly as before,
-      # and dnf only uses a cached package whose checksum matches that metadata.
-      # A stale or missing cache only means downloading again.
+      # Downloaded RPMs and repository metadata are kept between runs. Before
+      # each build every cached file is dated 1970, so dnf treats all metadata
+      # as expired and checks each repo's metalink (a few KiB, from
+      # mirrors.fedoraproject.org over HTTPS) before using it: metadata whose
+      # repomd checksum still matches is reused, anything else is downloaded
+      # again. Every build therefore resolves against the current repos
+      # exactly as before, and dnf only uses a cached package whose checksum
+      # matches that metadata. A stale or missing cache only means
+      # downloading again. (Measured: the metalink check is ~60 KiB against
+      # ~45 MiB of metadata, most of it the release repo, which never changes.)
       #
       # Nothing here touches the Containerfile or the image. The cache and a dnf
       # config that enables it are bind-mounted into each RUN with `--volume`:
-      #   * /run/ci-dnf: the package cache (dnf's system_cachedir);
+      #   * /usr/games: the package cache (dnf's system_cachedir);
       #   * /etc/dnf/dnf.conf: the base image's own file plus keepcache and the
       #     cachedir, mounted read-only over the original.
-      # "Check the image" below fails the build if either leaves a trace.
+      # buildah mounts `--volume` into EVERY RUN and creates any target that is
+      # missing, and that directory stays in the image. The cache used to be
+      # mounted on /run/ci-dnf, so every image published since CI v2 carries an
+      # empty /run/ci-dnf (bootc lint warns "nonempty-run-tmp"), and the old
+      # check could not see it because `podman run` puts a fresh tmpfs on /run.
+      # /usr/games is an empty directory of Fedora's `filesystem` package that
+      # no package here installs into; mounting over a directory that exists
+      # creates nothing. Prepare checks both targets exist in the base, "Check
+      # the image" compares them in the image's own tree with the base's, and
+      # "Prune RPM cache" fails if anything but dnf's repo directories landed
+      # in the cache (a package writing to /usr/games would show up there).
       #
       # INVALIDATION: a new ISO week starts an empty cache, so it cannot grow
       # without bound; within a week each run that downloaded something saves.
@@ -203,27 +252,6 @@ jobs:
           key: rpms-${{ steps.artifacts_key.outputs.week }}-${{ github.run_id }}
           restore-keys: rpms-${{ steps.artifacts_key.outputs.week }}-
 
-      - name: Prepare RPM cache mounts
-        id: rpm_mounts
-        env:
-          SOURCE_SUFFIX: ${{ matrix.source_suffix }}
-        run: |
-          set -euo pipefail
-          arg() { sed -n "s/^ARG $1=//p" Containerfile; }
-          base="$(arg SOURCE_REGISTRY)/$(arg SOURCE_IMAGE)${SOURCE_SUFFIX}:$(arg SOURCE_TAG)"
-          sudo podman pull -q "${base}" >/dev/null
-          sudo podman run --rm "${base}" cat /etc/dnf/dnf.conf > dnf-base.conf
-          ci='keepcache=True\nsystem_cachedir=/run/ci-dnf'
-          if grep -q '^\[main\]' dnf-base.conf; then
-            sed "/^\[main\]/a ${ci}" dnf-base.conf > dnf-ci.conf
-          else
-            { printf "[main]\n${ci}\n"; cat dnf-base.conf; } > dnf-ci.conf
-          fi
-          diff dnf-base.conf dnf-ci.conf || true
-          mkdir -p rpm-cache
-          echo "rpms_before=$(find rpm-cache -name '*.rpm' | wc -l)" >> "${GITHUB_OUTPUT}"
-          echo "args=--volume ${PWD}/rpm-cache:/run/ci-dnf:rw --volume ${PWD}/dnf-ci.conf:/etc/dnf/dnf.conf:ro" >> "${GITHUB_OUTPUT}"
-
       - name: Greeter artifacts cache
         id: artifacts_cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -231,13 +259,58 @@ jobs:
           path: greeter-artifacts.tar
           key: ${{ steps.artifacts_key.outputs.key }}
 
+      - name: Prepare RPM cache mounts
+        id: rpm_mounts
+        run: |
+          set -euo pipefail
+          # The pull started in "Start pulling the base image".
+          while [[ ! -s ${RUNNER_TEMP}/base-pull.rc ]]; do sleep 0.2; done
+          if (( $(cat "${RUNNER_TEMP}/base-pull.rc") != 0 )); then
+            cat "${RUNNER_TEMP}/base-pull.log"; echo "::error::pulling ${BASE_IMAGE} failed"; exit 1
+          fi
+          # Both mount targets must already exist in the base: a missing one
+          # would be created by buildah and published.
+          # One test per line: in a `a && b` list only the last command can
+          # trip `set -e`.
+          if ! sudo podman run --rm "${BASE_IMAGE}" sh -euc '
+              test -d "$1"
+              test ! -L "$1"
+              test -z "$(ls -A "$1")"
+              test -f /etc/dnf/dnf.conf
+              cat /etc/dnf/dnf.conf' sh "${RPM_CACHE_TARGET}" > dnf-base.conf; then
+            echo "::error::the base has no empty ${RPM_CACHE_TARGET} or no /etc/dnf/dnf.conf to mount the RPM cache on"
+            exit 1
+          fi
+          # max_parallel_downloads: dnf's default is 3, and a cold cache
+          # downloads ~300 small packages over 23 transactions at 3-10 MiB/s,
+          # waiting on round trips (shadow run 50407993555). It changes how
+          # packages are fetched, not which ones: every RPM is still checked
+          # against its repo's GPG key and checksum.
+          ci="keepcache=True\nsystem_cachedir=${RPM_CACHE_TARGET}\nmax_parallel_downloads=10"
+          if grep -q '^\[main\]' dnf-base.conf; then
+            sed "/^\[main\]/a ${ci}" dnf-base.conf > dnf-ci.conf
+          else
+            { printf "[main]\n${ci}\n"; cat dnf-base.conf; } > dnf-ci.conf
+          fi
+          diff dnf-base.conf dnf-ci.conf || true
+          mkdir -p rpm-cache
+          # Expire every cached file; see "Restore RPM cache".
+          find rpm-cache -mindepth 1 -exec touch -h -d @1 {} +
+          echo "rpms_before=$(find rpm-cache -name '*.rpm' | wc -l)" >> "${GITHUB_OUTPUT}"
+          echo "repos_before=$(find rpm-cache -name repomd.xml | wc -l)" >> "${GITHUB_OUTPUT}"
+          echo "args=--volume ${PWD}/rpm-cache:${RPM_CACHE_TARGET}:rw --volume ${PWD}/dnf-ci.conf:/etc/dnf/dnf.conf:ro" >> "${GITHUB_OUTPUT}"
+
       - name: Build greeter artifacts
         if: steps.artifacts_cache.outputs.cache-hit != 'true'
         env:
           SOURCE_SUFFIX: ${{ matrix.source_suffix }}
         run: |
           set -euo pipefail
-          sudo buildah build --format oci --jobs 2 --target artifacts-build \
+          # --jobs 1: the three compile stages share the one RPM cache, and two
+          # dnf processes writing the same cache directory at once fail
+          # ("primary data not present"; seen in run 50399757865). Running
+          # them in parallel saved ~13s, once a week.
+          sudo buildah build --format oci --jobs 1 --target artifacts-build \
             ${{ steps.rpm_mounts.outputs.args }} \
             --build-arg "SOURCE_SUFFIX=${SOURCE_SUFFIX}" \
             --tag localhost/greeter-artifacts:ci --file ./Containerfile .
@@ -281,12 +354,25 @@ jobs:
           TAGS: ${{ steps.metadata.outputs.tags }}
         run: |
           set -euo pipefail
-          # The RPM cache mounts must leave nothing behind.
-          sudo podman run --rm "localhost/${IMAGE_NAME}:${TAGS%% *}" \
-            sh -euc '! test -e /run/ci-dnf; cat /etc/dnf/dnf.conf' > dnf-image.conf
-          cmp dnf-base.conf dnf-image.conf
-          sudo podman run --rm "localhost/${IMAGE_NAME}:${TAGS%% *}" \
-            bash -euc 'ldd /usr/bin/tuigreet; ! ldd /usr/bin/tuigreet | grep -q "not found"; tuigreet --version'
+          IMAGE="localhost/${IMAGE_NAME}:${TAGS%% *}"
+          # The RPM cache mounts must leave nothing behind. This reads the
+          # image's own tree: inside `podman run`, /run is a fresh tmpfs and
+          # would hide a leftover there.
+          img="$(sudo podman image mount "${IMAGE}")"
+          base="$(sudo podman image mount "${BASE_IMAGE}")"
+          # (`! cmd` never trips `set -e`, so every check here is a plain test.)
+          sudo sh -euc '
+            test ! -e "$1/run/ci-dnf"
+            test -z "$(ls -A "$1/$3")"
+            test "$(stat -c "%F %a %u %g" "$1/$3")" = "$(stat -c "%F %a %u %g" "$2/$3")"
+            cmp "$1/etc/dnf/dnf.conf" "$2/etc/dnf/dnf.conf"
+          ' sh "${img}" "${base}" "${RPM_CACHE_TARGET}"
+          sudo podman image unmount "${IMAGE}" "${BASE_IMAGE}" >/dev/null
+          echo "RPM cache mounts left no trace"
+          sudo podman run --rm "${IMAGE}" bash -euc '
+            ldd /usr/bin/tuigreet
+            if ldd /usr/bin/tuigreet | grep "not found"; then exit 1; fi
+            tuigreet --version'
 
       # Re-derive the layer set from the merged filesystem.
       #
@@ -420,12 +506,19 @@ jobs:
         run: |
           set -euo pipefail
           sudo chown -R "$(id -u):$(id -g)" rpm-cache
-          # Keep packages only; metadata is always fetched fresh.
-          find rpm-cache -mindepth 2 -maxdepth 2 ! -name packages -exec rm -rf {} +
+          # Only dnf's per-repo directories belong here. Anything else was
+          # written to ${RPM_CACHE_TARGET} by the build and is missing from the image.
+          stray="$(find rpm-cache -mindepth 1 -maxdepth 1 -regextype posix-extended \( ! -type d -o ! -regex '.*-[0-9a-f]{16}' \))"
+          if [[ -n ${stray} ]]; then echo "${stray}"; echo "::error::unexpected files in the RPM cache"; exit 1; fi
           after="$(find rpm-cache -name '*.rpm' | wc -l)"
           before="${{ steps.rpm_mounts.outputs.rpms_before }}"
           echo "rpm cache: ${before} -> ${after} packages, $(du -sh rpm-cache | cut -f1)"
-          if (( after > before )); then echo "changed=true" >> "${GITHUB_OUTPUT}"; fi
+          # Save when packages were added, or when the restored cache had no
+          # metadata yet (it holds packages only until a run saves both).
+          repos="$(find rpm-cache -name repomd.xml | wc -l)"
+          if (( after > before || repos > ${{ steps.rpm_mounts.outputs.repos_before }} )); then
+            echo "changed=true" >> "${GITHUB_OUTPUT}"
+          fi
 
       - name: Store RPM cache
         if: steps.rpm_prune.outputs.changed == 'true'
@@ -434,21 +527,18 @@ jobs:
           path: rpm-cache
           key: rpms-${{ steps.artifacts_key.outputs.week }}-${{ github.run_id }}
 
-      # This section is optional and only needs to be enabled if you plan on distributing
-      - name: Install Cosign
-        uses: sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad # v4.0.0
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
-        with:
-          cosign-release: "v2.6.1"
-
+      # Every tag points at the one digest the push step checked, and a cosign
+      # signature belongs to a digest, not to a tag: signing once covers every
+      # tag. It used to sign once per tag, which stored three signatures of
+      # the same digest and resolved each tag again over the network.
       - name: Sign container image
         if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
         run: |
+          set -euo pipefail
           IMAGE_FULL="${{ env.IMAGE_REGISTRY }}/${{ env.IMAGE_NAME }}"
-          for tag in ${{ steps.metadata.outputs.tags }}; do
-            cosign sign -y --key env://COSIGN_PRIVATE_KEY $IMAGE_FULL:$tag
-          done
+          test -n "${DIGEST}"
+          cosign sign -y --key env://COSIGN_PRIVATE_KEY "${IMAGE_FULL}@${DIGEST}"
         env:
-          TAGS: ${{ steps.push.outputs.digest }}
+          DIGEST: ${{ steps.push.outputs.digest }}
           COSIGN_EXPERIMENTAL: false
           COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
