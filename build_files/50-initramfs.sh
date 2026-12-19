@@ -100,6 +100,17 @@ for f in usr/lib/udev/rules.d/64-btrfs.rules \
   grep -qF "$f" <<<"$files" || fail "$f is missing"
 done
 grep -qE '/i915\.ko' <<<"$files" || fail "i915 is missing"
+# i915 is loaded by i915-early.service, not udev (dracut module mshnwq-i915-early).
+# Without the unit the blacklist alone would leave the initrd with no i915; the
+# blacklist must not reach the real root, where udev still has to load i915.
+cmp /ctx/system_files/usr/lib/dracut/modules.d/90mshnwq-i915-early/mshnwq-i915-initrd.conf \
+  "$unpacked/etc/modprobe.d/mshnwq-i915-initrd.conf" ||
+  fail "the i915 initrd blacklist is not in the initramfs"
+[[ -L "$unpacked/usr/lib/systemd/system/sysinit.target.wants/i915-early.service" &&
+   -f "$unpacked/usr/lib/systemd/system/i915-early.service" ]] ||
+  fail "i915-early.service is not in the initramfs or not wanted by sysinit.target"
+[[ ! -e /etc/modprobe.d/mshnwq-i915-initrd.conf && ! -e /usr/lib/modprobe.d/mshnwq-i915-initrd.conf ]] ||
+  fail "the i915 initrd blacklist is in the real root"
 # Keeps the disks known across the switch to the real root (62-udev-db-persist.conf).
 cmp /ctx/system_files/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules \
   "$unpacked/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules" ||
