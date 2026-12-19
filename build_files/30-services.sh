@@ -177,6 +177,18 @@ replace_unit_line systemd-user-sessions.service \
   'After=remote-fs.target nss-user-lookup.target network.target home.mount' \
   'After=nss-user-lookup.target home.mount'
 
+# That alone did not take NetworkManager off the greeter's path. The unit is
+# still After=systemd-pcrphase.service, and that one is After=remote-fs.target
+# (it orders itself so even when skipped). remote-fs-pre.target in turn waits
+# for nfs-client.target, which wants auth-rpcgss-module and so gssproxy, which
+# is After=network.target. Measured on the laptop 2026-12-19 (.claude/BOOT.md
+# §3.4): greetd started ~1.0 s after its last real dependency, right after
+# NetworkManager finished. Nothing here mounts NFS (no NFS in fstab, and
+# 61-slim.conf already leaves nfs out of the initramfs), so the target goes.
+# This cuts the chain at its source; an NFS mount added later still works, as
+# mount.nfs starts what it needs. The preset enables it (90-default.preset).
+disable_if_present nfs-client.target
+
 # systemd-backlight@ restores the saved brightness, ordered Before=
 # sysinit.target, so on the laptop its 1.1 s held up everything after sysinit.
 # Without that ordering it restores the same value, in parallel.
