@@ -99,9 +99,7 @@ for f in usr/lib/udev/rules.d/64-btrfs.rules \
          usr/share/plymouth/themes/bgrt/bgrt.plymouth; do
   grep -qF "$f" <<<"$files" || fail "$f is missing"
 done
-if grep -E '/i915\.ko' <<<"$files"; then
-  fail "i915 got into the initramfs; 60-splash.conf leaves it out so the splash stays on simpledrm"
-fi
+grep -qE '/i915\.ko' <<<"$files" || fail "i915 is missing"
 
 # 61-slim.conf trims kernel modules by name and filesystem list. These must
 # survive it: the drivers that find and open a root disk on this laptop, in a
