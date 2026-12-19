@@ -59,8 +59,9 @@ fi
 
 # Every group and user the base's initramfs had must still be there, except
 # the NFS client's, which went with the nfs module (61-slim.conf). That module
-# was also what put `nobody` in; systemd synthesizes it anyway.
-expected_gone_accounts=(rpc rpcuser nfsnobody nobody)
+# was also what put `nobody` in; systemd synthesizes it anyway. `dbus` went
+# with the dbus module, which only network-manager needed.
+expected_gone_accounts=(rpc rpcuser nfsnobody nobody dbus)
 while read -r a; do
   [[ -n $a ]] || continue
   [[ " ${expected_gone_accounts[*]} " == *" $a "* ]] && continue
@@ -72,8 +73,18 @@ done <<<"$accounts_before"
 #   nvmf  root over NVMe-over-Fabrics. dracut includes it only when `nvme` is
 #         installed, and 44-strip-base.sh removes nvme-cli: no NVMe disk here.
 #   nfs lunmask lvm mdraid nvdimm walinuxagent
+#   clevis-pin-tang network network-manager kernel-network-modules qemu-net
+#   fips fips-crypto-policies i18n hwdb
 #         left out by dracut.conf.d/61-slim.conf, which gives the reasons.
-expected_gone=(nvmf nfs lunmask lvm mdraid nvdimm walinuxagent)
+#   net-lib dbus dbus-broker
+#         only network-manager pulled these in.
+#   openssl
+#         only fips pulled it in. dm-crypt still gets the OpenSSL providers it
+#         needs: the crypt module installs them itself.
+expected_gone=(nvmf nfs lunmask lvm mdraid nvdimm walinuxagent
+               clevis-pin-tang network network-manager kernel-network-modules qemu-net
+               fips fips-crypto-policies i18n hwdb
+               net-lib dbus dbus-broker openssl)
 while read -r m; do
   [[ $m =~ ^[a-z0-9-]+$ ]] || continue
   [[ " ${expected_gone[*]} " == *" $m "* ]] && continue
@@ -89,6 +100,24 @@ for f in usr/lib/udev/rules.d/64-btrfs.rules \
   grep -qF "$f" <<<"$files" || fail "$f is missing"
 done
 grep -qE '/i915\.ko' <<<"$files" || fail "i915 is missing"
+
+# 61-slim.conf trims kernel modules by name and filesystem list. These must
+# survive it: the drivers that find and open a root disk on this laptop, in a
+# QEMU guest and on a USB stick, LUKS, the laptop's I2C HID input devices, and
+# the filesystems a bootc root and ostree's composefs use. ahci, virtio_blk,
+# ext4, btrfs and the PS/2 keyboard are built into the Fedora kernel, so not
+# listed.
+for k in nvme virtio_scsi usb-storage uas dm-crypt xfs erofs overlay \
+         hid-multitouch i2c-hid-acpi; do
+  grep -qE "/${k}\.ko" <<<"$files" || fail "kernel module $k is missing"
+done
+# And the trimmed groups must really be gone, or 61-slim.conf stopped matching.
+if grep -E '/(lpfc|qla2xxx|mpt3sas|megaraid_sas|intel-ish-ipc|r8169|mlx5_core)\.ko' <<<"$files"; then
+  fail "a driver 61-slim.conf leaves out is in the initramfs"
+fi
+if grep -E '^usr/bin/NetworkManager$|^usr/lib/kbd/keymaps/|^usr/lib/udev/hwdb\.bin$' <<<"$files"; then
+  fail "NetworkManager, keymaps or hwdb.bin is in the initramfs; 61-slim.conf leaves them out"
+fi
 if grep -E '/(nouveau|nova_core|nova-core)\.ko' <<<"$files"; then
   fail "nouveau/nova got into the initramfs; it freezes suspend on this laptop"
 fi
