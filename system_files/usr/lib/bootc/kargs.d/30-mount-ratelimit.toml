@@ -6,6 +6,7 @@
 # PID 1 reads this variable from its environment; the kernel passes command-line
 # entries of the form NAME=value (no dot) to it as environment variables, in
 # the initrd and again after switch-root. Measured with a test boot: fsck-root
-# done -> "Mounting sysroot" went from ~400 ms to 4 ms. A burst of 20 was still
-# crossed once inside the initrd, so 50.
-kargs = ["SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST=50"]
+# done -> "Mounting sysroot" went from ~400 ms to 4 ms. Debug boots: a burst
+# of 20 was crossed once later in the initrd (nothing waited on it), 35 was
+# never crossed in the initrd or the real root.
+kargs = ["SYSTEMD_DEFAULT_MOUNT_RATE_LIMIT_BURST=30"]
