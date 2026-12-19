@@ -337,7 +337,7 @@ grub-theme ACTION="apply":
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{ACTION}}" in
-      apply|off) sudo /usr/libexec/mshnwq-os/grub-theme "{{ACTION}}" ;;
-      status) /usr/libexec/mshnwq-os/grub-theme status ;;
+      # status needs root too: /boot/grub2 is readable only by root.
+      apply|off|status) sudo /usr/libexec/mshnwq-os/grub-theme "{{ACTION}}" ;;
       *) echo "usage: ujust grub-theme [apply|off|status]" >&2; exit 2 ;;
     esac

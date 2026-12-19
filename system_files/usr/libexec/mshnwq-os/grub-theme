@@ -372,11 +372,13 @@ def main(argv):
             argv[2:] not in ([], ["--auto"]) or (argv[2:] and argv[1] != "apply"):
         print(__doc__.split("\n\n")[1], file=sys.stderr)
         return 2
-    if argv[1] == "status":
-        return status()
+    # status too: /boot/grub2 is 0700 root, so as a user every file there
+    # looks missing and status would say "not installed".
     if os.geteuid() != 0:
         log("run as root, e.g. `ujust grub-theme`")
         return 1
+    if argv[1] == "status":
+        return status()
     with open(LOCK, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         return apply(auto=argv[2:] == ["--auto"]) if argv[1] == "apply" else off()
