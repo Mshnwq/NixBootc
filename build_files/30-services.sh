@@ -220,3 +220,33 @@ disable_if_present udisks2.service
 # minutes after boot (system_files/usr/lib/systemd/system/bootloader-update.timer).
 disable_if_present bootloader-update.service
 systemctl enable bootloader-update.timer
+
+# Generators that have nothing to do on this image. All of them run, in
+# parallel, every time systemd starts: right after the switch to the real root,
+# with nothing cached yet, and systemd loads its units only once the last has
+# finished (laptop, 2026-12-19: 0.56 s from systemd starting in the real root
+# to "Loaded units"). A symlink to /dev/null in /etc/systemd/system-generators
+# masks one, as for units.
+#   zram-generator             no zram-generator.conf, so it makes no swap
+#   nfsroot, nfs-server,       no NFS root, no exports, no NFS client mounts
+#   rpc-pipefs                 (nfs-client.target is disabled above)
+#   kdump-dep-generator.sh     kdump.service is not enabled
+#   systemd-clonesetup,        no clonetab, integritytab or veritytab, and no
+#   -integritysetup,           kernel arguments for them
+#   -veritysetup
+#   systemd-factory-reset      factory reset is not used
+#   systemd-bless-boot         boot counting for systemd-boot; this is GRUB
+# Kept: cryptsetup (an install on an encrypted disk needs /etc/crypttab),
+# hibernate-resume (hibernation), podman-system (system quadlets), and the rest.
+# Turning one back on is removing its symlink.
+mkdir -p /etc/systemd/system-generators
+for g in zram-generator nfsroot-generator nfs-server-generator rpc-pipefs-generator \
+         kdump-dep-generator.sh systemd-clonesetup-generator \
+         systemd-integritysetup-generator systemd-veritysetup-generator \
+         systemd-factory-reset-generator systemd-bless-boot-generator; do
+  if [[ -e /usr/lib/systemd/system-generators/$g ]]; then
+    ln -sf /dev/null "/etc/systemd/system-generators/$g"
+  else
+    echo "skip: generator $g is not present on this base"
+  fi
+done
