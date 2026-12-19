@@ -1,0 +1,24 @@
+# From Determinate Nix's own unit (the profile's lib/systemd/system), shipped in
+# the image instead of linked from /etc into /nix: see nix-daemon.socket.
+#
+# Changed: ExecStart goes through the default profile, not a /nix/store path,
+# so the unit stays valid across Nix upgrades and garbage collection. The
+# profile's copy of this file is still updated by Nix; if it ever changes
+# beyond the store path, copy it again.
+[Unit]
+Description=Nix Daemon
+Documentation=man:nix-daemon https://nixos.org/manual
+RequiresMountsFor=/nix/store
+RequiresMountsFor=/nix/var
+RequiresMountsFor=/nix/var/nix/db
+ConditionPathIsReadWrite=/nix/var/nix/daemon-socket
+
+[Service]
+ExecStart=@/nix/var/nix/profiles/default/bin/nix-daemon nix-daemon --daemon
+KillMode=process
+LimitNOFILE=1048576
+TasksMax=1048576
+Delegate=yes
+
+[Install]
+WantedBy=multi-user.target

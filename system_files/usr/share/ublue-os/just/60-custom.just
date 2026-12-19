@@ -64,7 +64,7 @@ cpu-status:
 # NOTE: this list is duplicated in the dotfiles' home-manager flake nixConfig.
 # Keep them in step, or a cache added in one place will silently miss in the
 # other.
-install-nix:
+install-nix: && nix-units-from-image
     #!/usr/bin/env bash
     /nix/determinate-nix-installer.sh install ostree \
       --no-confirm --persistence=/var/lib/nix \
@@ -78,6 +78,36 @@ install-nix:
     # three revs, verified 2026-12-01), while nix-community has the exact
     # output the home-manager module builds. Public cache, key from
     # https://nix-community.cachix.org/api/v1/cache/nix-community
+
+# The installer links nix-daemon.{service,socket} from /etc into /nix. /nix is
+# not mounted when systemd first reads its units, so the installer adds
+# ensure-symlinked-units-resolve.service, which runs a full daemon-reload once
+# /nix is up: 0.3-0.8 s on every boot, with later mounts waiting on it. The
+# image ships both units in /usr/lib (ExecStart through the profile, no store
+# path), so they load at boot; this drops the installer's links in favour of
+# those. install-nix runs it after installing; run it once by hand on a machine
+# that installed Nix before the image shipped the units. Safe to run twice.
+#
+# ensure-symlinked-units-resolve.service is disabled, not deleted: the
+# installer's receipt (/nix/receipt.json) lists it for uninstall.
+nix-units-from-image:
+    #!/usr/bin/env bash
+    set -eu
+    if [ ! -e /usr/lib/systemd/system/nix-daemon.socket ]; then
+      echo "this image does not ship nix-daemon.socket yet; update it first" >&2
+      exit 1
+    fi
+    for u in nix-daemon.service nix-daemon.socket sockets.target.wants/nix-daemon.socket; do
+      f=/etc/systemd/system/$u
+      # only the installer's links into /nix, never a real file someone wrote
+      if [ -L "$f" ] && [[ "$(readlink "$f")" == /nix/* ]]; then
+        sudo rm -v "$f"
+      fi
+    done
+    sudo systemctl disable ensure-symlinked-units-resolve.service 2>/dev/null || true
+    sudo systemctl daemon-reload
+    sudo systemctl restart nix-daemon.socket
+    systemctl --no-pager --lines=0 status nix-daemon.socket
 
 
 install-dotfiles:
