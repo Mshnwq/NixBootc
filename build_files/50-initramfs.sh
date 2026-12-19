@@ -126,6 +126,12 @@ fi
 cmp /ctx/system_files/usr/share/plymouth/themes/spinner/watermark.png \
   "$unpacked/usr/share/plymouth/themes/spinner/watermark.png" ||
   fail "the watermark in the initramfs is not the one in system_files"
+
+# plymouth must wait for i915 instead of starting on simpledrm, or the
+# simpledrm -> i915 handover stalls the boot (system_files/etc/plymouth/plymouthd.conf).
+cmp /ctx/system_files/etc/plymouth/plymouthd.conf \
+  "$unpacked/etc/plymouth/plymouthd.conf" ||
+  fail "plymouthd.conf in the initramfs is not the one in system_files"
 rm -rf "$unpacked"
 
 echo "initramfs: $(( before / 1048576 )) MiB -> $(( $(stat -c %s "$img") / 1048576 )) MiB"
