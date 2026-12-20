@@ -160,17 +160,9 @@ disable_if_present waydroid-container.service
 # no deployment ever has it.
 disable_if_present bootc-fetch-apply-updates.timer
 
-# No boot splash. plymouth stays installed (removing it from the dnf
-# transaction can shift system UIDs, see 10-packages.sh), so its units are
-# masked: even without `rhgb`, plymouth-read-write held sysinit.target for
-# 0.57 s, and greetd waited for plymouth-quit-wait. dracut leaves plymouth out of
-# the initramfs (60-splash.conf).
-for u in plymouth-start plymouth-read-write plymouth-quit plymouth-quit-wait \
-         plymouth-switch-root plymouth-switch-root-initramfs plymouth-halt \
-         plymouth-reboot plymouth-poweroff plymouth-kexec; do
-  [[ -e /usr/lib/systemd/system/$u.service ]] || continue
-  systemctl mask "$u.service"
-done
+# plymouth-quit-wait.service is deliberately left alone. greetd is ordered after
+# it, and it has to be: kmscon needs DRM master, which plymouth holds until it
+# has quit.
 
 # BOOT OPTIMIZATION FIXES
 disable_if_present NetworkManager-wait-online.service

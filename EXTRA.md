@@ -32,8 +32,6 @@ for it (`with-fingerprint`); only the software was missing, so every `sudo` logg
 
 ## 2a. Splash logo
 
-Removed again on 2026-12-20 to cut boot time: see `.claude/BOOT.md` and `README.md`.
-
 The firmware leaves the Acer logo in an ACPI table (BGRT, 768x432 here). Plymouth's `bgrt` theme redraws
 it and puts `watermark.png` below. Bazzite does the same with its own PNG.
 
