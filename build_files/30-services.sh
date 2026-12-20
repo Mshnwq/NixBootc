@@ -324,3 +324,9 @@ if [[ -e /etc/sssd/sssd.conf ]]; then
   exit 1
 fi
 systemctl mask sssd.service
+
+# rtkit-daemon: Type=dbus and enabled into multi-user.target, so
+# graphical.target waited for its bus name, +238 ms as the last link
+# (2026-12-20). Only PipeWire uses it, after login, and D-Bus starts it on
+# demand (org.freedesktop.RealtimeKit1.service: SystemdService=).
+disable_if_present rtkit-daemon.service
