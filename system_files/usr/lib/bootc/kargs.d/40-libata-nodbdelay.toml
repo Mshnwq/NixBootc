@@ -1,0 +1,10 @@
+# libata sleeps 200 ms before it first checks a SATA link, then needs 100 ms of
+# stable link. "nodbdelay" skips the 200 ms debounce delay (libata.force, all
+# ports). The kernel log is the evidence: ahci start -> "SATA link up" went from
+# 309 ms to 110 ms and the SSD's partitions appeared 214 ms earlier.
+#
+# The gain in the kernel phase is small (Run /init 0.869 -> 0.847 s), because
+# the kernel waits for every disk's async probe and the HDD (sda) is now the
+# last one. Free and safe: a disk whose link is not stable yet is retried by
+# libata's normal reset path.
+kargs = ["libata.force=nodbdelay"]
