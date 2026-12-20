@@ -1,0 +1,28 @@
+# Load i915 in the initrd without the switch to the real root waiting for it.
+# Installed into the initramfs by dracut module mshnwq-i915-early; in the real
+# root it never runs (ConditionPathExists=/etc/initrd-release) and is here only
+# so systemd knows the unit when it carries it across the switch.
+#
+# i915's module load is CPU-bound, ~1.1-1.3 s on the laptop. When udev loaded
+# it from coldplug, the switch waited for it: stopping udevd waits for a worker
+# still inside modprobe (initrd 1.66-2.07 s, everything else done after
+# ~0.45 s, 2026-12-20). udev now skips i915 in the initrd (the module's
+# modprobe.d file); this unit loads it, and IgnoreOnIsolate keeps it running
+# through initrd-cleanup, so the load finishes after the switch.
+#
+# It starts after ostree-prepare-root. The first try (PR #22) started at the
+# very beginning of the initrd: ostree-prepare-root, which loads erofs for the
+# root, then waited 1.1 s behind it, and the panel modeset landed on plymouth's
+# switch-root. plymouth is gone now, so nothing waits for the modeset.
+# If the load never finishes, the real root's udev loads i915 as usual: the
+# blacklist exists only inside the initramfs.
+[Unit]
+Description=Load i915 in the background, finishing after the switch to the real root
+DefaultDependencies=no
+ConditionPathExists=/etc/initrd-release
+After=ostree-prepare-root.service
+IgnoreOnIsolate=yes
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/modprobe i915
