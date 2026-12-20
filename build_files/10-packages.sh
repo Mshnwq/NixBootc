@@ -374,10 +374,9 @@ dnf_install NetworkManager-wifi wireless-regdb
 # `sudo authselect disable-feature with-fingerprint`, or every sudo logs
 # "unable to dlopen pam_fprintd.so".
 
-# Boot splash. plymouth's bgrt theme redraws the vendor logo the firmware left
-# in the ACPI BGRT table, and puts spinner/watermark.png under it. That PNG is
-# ours: system_files/usr/share/plymouth/themes/spinner/watermark.png. Bazzite
-# does the same thing. 50-initramfs.sh puts it all in the initramfs.
+# Boot splash, now unused: 30-services.sh masks plymouth's units and dracut
+# leaves it out of the initramfs (60-splash.conf). It stays installed because
+# taking it out of this transaction can shift the system UIDs it creates.
 dnf_install plymouth plymouth-system-theme
 
 semodule_defer_finish
