@@ -15,6 +15,21 @@ fi
 kver="$(basename "${kernels[0]}")"
 img="/usr/lib/modules/${kver}/initramfs.img"
 
+# i915 stored uncompressed. The kernel decompresses .ko.xz modules itself
+# (/sys/module/compression: xz), single-threaded, inside the load the boot
+# waits for: ~0.3 s of CPU for i915's 1.9 MB .ko.xz (12.6 MB unpacked, timed
+# with xz on the laptop, 2026-12-20). Unpacked here, before dracut copies it.
+# The module signature is appended before compression, so it survives.
+i915_ko="$(modinfo -k "$kver" -n i915)"
+if [[ $i915_ko == *.ko.xz ]]; then
+  xz -d "$i915_ko"
+  depmod -a "$kver"
+fi
+if [[ "$(modinfo -k "$kver" -n i915)" != *.ko ]]; then
+  echo "50-initramfs.sh: i915 is still compressed: $(modinfo -k "$kver" -n i915)" >&2
+  exit 1
+fi
+
 before=$(stat -c %s "$img")
 modules_before="$(lsinitrd --mod "$img")"
 accounts_before="$(lsinitrd -f etc/group "$img" | cut -d: -f1; lsinitrd -f etc/passwd "$img" | cut -d: -f1)"
@@ -105,7 +120,7 @@ grep -qF usr/lib/udev/rules.d/64-btrfs.rules <<<"$files" || fail "64-btrfs.rules
 # i915 is loaded by i915-early.service, not udev (dracut module mshnwq-i915-early).
 # Without the unit the blacklist alone would leave the initrd with no i915; the
 # blacklist must not reach the real root, where udev still has to load i915.
-grep -qE '/i915\.ko' <<<"$files" || fail "i915 is missing"
+grep -qE '/i915\.ko$' <<<"$files" || fail "i915 is missing, or compressed again"
 grep -qE 'firmware/i915/kbl_dmc_ver1_04\.bin' <<<"$files" || fail "i915's DMC firmware is missing"
 cmp /ctx/system_files/usr/lib/dracut/modules.d/90mshnwq-i915-early/mshnwq-i915-initrd.conf \
   "$unpacked/etc/modprobe.d/mshnwq-i915-initrd.conf" ||
