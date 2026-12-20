@@ -32,6 +32,11 @@ if [[ "$(modinfo -k "$kver" -n i915)" != *.ko ]]; then
   echo "50-initramfs.sh: i915 is still compressed: $(modinfo -k "$kver" -n i915)" >&2
   exit 1
 fi
+# And without its ftrace record list: ftrace checked each of i915's 6895
+# records against all 24045 of its symbols at load, ~0.9 s of CPU. The module
+# ends up unsigned (it still loads: signatures are not enforced here, but
+# Secure Boot would refuse it). See build_files/elf-mcount.py.
+python3 -I /ctx/build_files/elf-mcount.py strip "$(modinfo -k "$kver" -n i915)"
 
 before=$(stat -c %s "$img")
 modules_before="$(lsinitrd --mod "$img")"
@@ -118,6 +123,8 @@ for f in usr/lib/udev/rules.d/64-btrfs.rules \
   grep -qF "$f" <<<"$files" || fail "$f is missing"
 done
 grep -qE '/i915\.ko$' <<<"$files" || fail "i915 is missing, or compressed again"
+python3 -I /ctx/build_files/elf-mcount.py check "$unpacked/$(grep -E '/i915\.ko$' <<<"$files")" ||
+  fail "i915 in the initramfs still has its ftrace records or its signature"
 # Keeps the disks known across the switch to the real root (62-udev-db-persist.conf).
 cmp /ctx/system_files/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules \
   "$unpacked/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules" ||

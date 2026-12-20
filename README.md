@@ -278,6 +278,12 @@ ACPI table (BGRT); plymouth redraws it where the firmware had it and puts our ow
 PNG (transparent, about 170×35) and rebuild. The splash has to be in the initramfs, so
 `50-initramfs.sh` regenerates it and fails the build if anything the base's initramfs had is missing.
 
+**i915 is unsigned.** `50-initramfs.sh` stores the i915 module unpacked and renames its ftrace record
+list (`build_files/elf-mcount.py`): ftrace checked every record against every symbol at load, ~0.9 s
+of CPU while the initrd waited for i915. The edit breaks the signature, so the build removes it; the
+kernel loads the module and logs "module verification failed ... tainting kernel" once per boot.
+**Turning on Secure Boot (or `module.sig_enforce=1`) would make the kernel refuse i915: no GPU driver.**
+
 **No fingerprint login.** The laptop's ELAN `04f3:0c03` is a swipe sensor, and libfprint's `elan` driver
 failed most scans on it ("Calibration failed!"), so `fprintd` was taken out again. See the note in
 `10-packages.sh`.
