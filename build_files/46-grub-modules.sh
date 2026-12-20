@@ -2,12 +2,12 @@
 # The GRUB modules `background_image` needs: Fedora's signed grubx64.efi has
 # gfxterm, gfxmenu, png and jpeg built in, but not gfxterm_background (and what
 # it loads). With Secure Boot off GRUB loads them from $prefix/x86_64-efi on
-# /boot, where grub-theme (/usr/libexec/mshnwq-os/grub-theme) copies them.
+# /boot, where grub-wallpaper (/usr/libexec/mshnwq-os/grub-wallpaper) copies them.
 #
 # They have to come from the build of GRUB this image installs, so the package
 # is fetched at that exact version, and only these files are taken out of it:
 # the package itself (all of GRUB's modules, ~8 MB) stays out of the image.
-# grub-theme copies them to /boot only while GRUB_VERSION is the version of
+# grub-wallpaper copies them to /boot only while GRUB_VERSION is the version of
 # the GRUB bootupd puts on the ESP.
 #
 # If the repositories no longer have that version (the base image is behind
@@ -15,7 +15,7 @@
 # menu but no wallpaper behind it, until the next build.
 set -euo pipefail
 
-mods=(gfxterm_background video_colors extcmd bufio bitmap_scale)   # = MODULES in grub-theme
+mods=(gfxterm_background video_colors extcmd bufio bitmap_scale)   # = MODULES in grub-wallpaper
 out=/usr/share/mshnwq-os/grub/modules
 
 evr="$(rpm -q --qf '%{EPOCH}:%{VERSION}-%{RELEASE}' grub2-efi-x64)"

@@ -1,0 +1,13 @@
+# Copy the wallpaper to GRUB after every wal run. The pywal hook in the dotfiles
+# writes the login screen's files into this directory; it runs as the user and
+# cannot write /boot itself. grub-wallpaper only updates what
+# `ujust grub-wallpaper` installed.
+[Unit]
+Description=Watch the login screen wallpaper for GRUB
+
+[Path]
+PathChanged=/var/lib/greetd-pywal
+Unit=grub-wallpaper.service
+
+[Install]
+WantedBy=paths.target

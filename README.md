@@ -281,9 +281,9 @@ Instead of the splash, GRUB shows the greeter's wallpaper (`/var/lib/greetd-pywa
 dotfiles' wal hook writes, copied to `/boot` as it is) with no menu in front of it, and the kernel leaves it
 on screen until i915 takes the display over. `background_image` needs GRUB modules that Fedora's signed
 `grubx64.efi` does not carry: `build_files/46-grub-modules.sh` takes five of them out of the package of the
-exact GRUB this image installs, and `grub-theme` copies them to `/boot/grub2/x86_64-efi` while that is still
-the GRUB on the ESP. It is part of the GRUB theme, so it needs `ujust grub-theme` (run it again after the
-upgrade that brings it).
+exact GRUB this image installs, and `grub-wallpaper` copies them to `/boot/grub2/x86_64-efi` while that is
+still the GRUB on the ESP. It needs `ujust grub-wallpaper` once. There is no GRUB theme: Esc shows GRUB's
+own menu over the wallpaper.
 `50-initramfs.sh` still regenerates the initramfs and fails the build if anything the base's initramfs
 had is missing, apart from a listed few.
 

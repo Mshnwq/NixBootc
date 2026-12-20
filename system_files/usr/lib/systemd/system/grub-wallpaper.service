@@ -1,0 +1,8 @@
+[Unit]
+Description=Copy the login screen wallpaper to GRUB
+Documentation=file:/usr/libexec/mshnwq-os/grub-wallpaper
+ConditionPathExists=/boot/grub2/custom.cfg
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/mshnwq-os/grub-wallpaper apply --auto
