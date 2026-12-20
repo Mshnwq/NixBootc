@@ -371,3 +371,41 @@ grub-theme ACTION="apply":
       apply|off|status) sudo /usr/libexec/mshnwq-os/grub-theme "{{ACTION}}" ;;
       *) echo "usage: ujust grub-theme [apply|off|status]" >&2; exit 2 ;;
     esac
+
+
+# Firmware boot entry straight to GRUB, skipping shim. With Secure Boot off,
+# shim only loads grubx64.efi and hands over; the direct entry saves that step
+# in the loader phase. bootupd updates grubx64.efi in place, so the entry stays
+# valid; the shim entries stay behind it as the firmware's fallback. Refuses
+# with Secure Boot on (GRUB needs shim then). Undo: ujust boot-via-shim
+boot-skip-shim:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    sb=/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c
+    if [[ -r $sb && "$(od -An -t u1 -j 4 -N 1 "$sb" | tr -d ' ')" == 1 ]]; then
+        echo "Secure Boot is on: GRUB has to be started by shim. Nothing changed." >&2
+        exit 1
+    fi
+    sudo test -f /boot/efi/EFI/fedora/grubx64.efi
+    if efibootmgr | grep -qi 'EFI\\fedora\\grubx64.efi'; then
+        echo "A direct GRUB entry exists already:"
+    else
+        esp="$(findmnt -no SOURCE /boot/efi)"
+        disk="/dev/$(lsblk -no PKNAME "$esp")"
+        part="$(cat "/sys/class/block/$(basename "$esp")/partition")"
+        # --create puts the new entry first in BootOrder.
+        sudo efibootmgr --quiet --create --disk "$disk" --part "$part" \
+            --label "Fedora (GRUB)" --loader '\EFI\fedora\grubx64.efi'
+    fi
+    efibootmgr
+
+
+# Remove the direct GRUB entry of `ujust boot-skip-shim`; the shim entry
+# boots again.
+boot-via-shim:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for n in $(efibootmgr | grep -i 'EFI\\fedora\\grubx64.efi' | sed -n 's/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p'); do
+        sudo efibootmgr --quiet --bootnum "$n" --delete-bootnum
+    done
+    efibootmgr

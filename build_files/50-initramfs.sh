@@ -63,10 +63,22 @@ restore_accounts() { cp -a /tmp/group.orig /etc/group; cp -a /tmp/passwd.orig /e
 ucode=/usr/lib/firmware/intel-ucode
 ucode_aside="$(mktemp -d /tmp/intel-ucode.XXXXXX)"
 restore_ucode() { find "$ucode_aside" -mindepth 1 -maxdepth 1 -exec mv -t "$ucode" {} +; }
-restore_all() { restore_accounts; restore_ucode; }
+
+# The same for i915's firmware: dracut copies every file modinfo lists for
+# i915, the GuC/HuC/DMC/GSC blobs of every Intel GPU generation (3.3 MB, xz,
+# so their full size). This laptop's Comet Lake GPU loads only
+# kbl_dmc_ver1_04.bin (GuC/HuC stay off on gen9 by default). The kbl_* files
+# stay. Another Intel GPU still works with this image, without its firmware
+# in the initrd (no DMC power saving until the next i915 load).
+i915_fw=/usr/lib/firmware/i915
+i915_aside="$(mktemp -d /tmp/i915-fw.XXXXXX)"
+restore_i915_fw() { find "$i915_aside" -mindepth 1 -maxdepth 1 -exec mv -t "$i915_fw" {} +; }
+restore_all() { restore_accounts; restore_ucode; restore_i915_fw; }
 trap restore_all EXIT
 find "$ucode" -mindepth 1 -maxdepth 1 ! -name '06-8e-*' -exec mv -t "$ucode_aside" {} +
 ls "$ucode"/06-8e-0c >/dev/null
+find "$i915_fw" -mindepth 1 -maxdepth 1 ! -name 'kbl_*' -exec mv -t "$i915_aside" {} +
+ls "$i915_fw"/kbl_dmc_ver1_04.bin* >/dev/null
 awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /tmp/group.orig /usr/lib/group >> /etc/group
 awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /tmp/passwd.orig /usr/lib/passwd >> /etc/passwd
 
@@ -76,7 +88,7 @@ chmod 0600 "$img"
 
 restore_all
 trap - EXIT
-rmdir "$ucode_aside"
+rmdir "$ucode_aside" "$i915_aside"
 
 # Guard. A broken initramfs is an unbootable image, so fail here instead.
 # Unpacked once and read from disk: five lsinitrd calls each decompressed the
@@ -102,6 +114,11 @@ python3 -I -c 'import sys; sys.exit(open(sys.argv[2], "rb").read() not in open(s
 rm -rf "$early"
 (( $(find "$ucode" -mindepth 1 -maxdepth 1 | wc -l) > 100 )) ||
   fail "intel-ucode lost its files: they were not put back after dracut"
+(( $(find "$i915_fw" -mindepth 1 -maxdepth 1 | wc -l) > 50 )) ||
+  fail "firmware/i915 lost its files: they were not put back after dracut"
+if grep -E 'firmware/i915/' <<<"$files" | grep -vE 'firmware/i915/kbl_'; then
+  fail "i915 firmware of other GPUs is in the initramfs"
+fi
 [[ -n $modules && -n $files && -n $accounts ]] || fail "could not read the unpacked initramfs"
 
 if ! cmp -s /etc/group /tmp/group.orig || ! cmp -s /etc/passwd /tmp/passwd.orig; then
@@ -183,6 +200,11 @@ if grep -E '/(lpfc|qla2xxx|mpt3sas|megaraid_sas|intel-ish-ipc|r8169|mlx5_core)\.
 fi
 if grep -E '^usr/bin/NetworkManager$|^usr/lib/kbd/keymaps/|^usr/lib/udev/hwdb\.bin$' <<<"$files"; then
   fail "NetworkManager, keymaps or hwdb.bin is in the initramfs; 61-slim.conf leaves them out"
+fi
+# One of each group 61-slim.conf's second list drops; seeing one means that
+# list stopped matching.
+if grep -E '/(raid456|dm-thin-pool|mmc_core|sdhci|ufshcd-core|iTCO_wdt|nbd|libceph|mac80211|cxgb4|ums-realtek|fusb302|nls_cp1251|hid-nintendo|hid-roccat)\.ko' <<<"$files"; then
+  fail "a driver 61-slim.conf's second list leaves out is in the initramfs"
 fi
 if grep -E '/(nouveau|nova_core|nova-core)\.ko' <<<"$files"; then
   fail "nouveau/nova got into the initramfs; it freezes suspend on this laptop"
