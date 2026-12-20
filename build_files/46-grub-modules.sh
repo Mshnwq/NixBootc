@@ -23,18 +23,19 @@ nvr="${evr#*:}"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-command -v rpm2cpio >/dev/null && command -v cpio >/dev/null || {
+if ! command -v rpm2cpio >/dev/null || ! command -v cpio >/dev/null; then
   echo "::warning::46-grub-modules.sh: no rpm2cpio or cpio, the image has no GRUB wallpaper modules"
   exit 0
-}
+fi
 if ! dnf5 download --destdir "$tmp" "grub2-efi-x64-modules-${nvr}"; then
   echo "::warning::46-grub-modules.sh: grub2-efi-x64-modules-${nvr} is not in the repositories, the image has no GRUB wallpaper modules"
   exit 0
 fi
 
 cd "$tmp"
-rpm2cpio ./grub2-efi-x64-modules-*.rpm \
-  | cpio --quiet -idm $(printf './usr/lib/grub/x86_64-efi/%s.mod ' "${mods[@]}")
+members=()
+for m in "${mods[@]}"; do members+=("./usr/lib/grub/x86_64-efi/$m.mod"); done
+rpm2cpio ./grub2-efi-x64-modules-*.rpm | cpio --quiet -idm "${members[@]}"
 mkdir -p "$out"
 for m in "${mods[@]}"; do
   # An ELF file, as GRUB's loader wants.
