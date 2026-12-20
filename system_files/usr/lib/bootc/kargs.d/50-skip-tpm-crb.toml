@@ -1,0 +1,12 @@
+# The kernel's TPM driver (tpm_crb, built in) takes 115 ms to probe this
+# laptop's TPM (initcall_debug: crb_acpi_driver_init 115 ms; CONFIG_TCG_TPM2_HMAC
+# sets up an encrypted session with the chip). It runs before ahci, so storage
+# and Run /init started 115 ms late. With the probe skipped: ahci 0.479 ->
+# 0.400 s, Run /init 0.950 -> 0.869 s.
+#
+# Disabling the TPM in the BIOS had the same kernel effect but made the
+# firmware phase 0.2-0.3 s slower (3.70 -> 3.9-4.0 s), so the TPM stays on in
+# the BIOS and only the kernel ignores it. There is no /dev/tpm0 afterwards:
+# nothing on this image uses the TPM (the measured-boot units are masked, no
+# disk unlock). Remove this file to get it back, e.g. for TPM disk unlock.
+kargs = ["initcall_blacklist=crb_acpi_driver_init"]
