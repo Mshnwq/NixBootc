@@ -1,0 +1,356 @@
+#!/usr/bin/python3 -I
+"""Show the login screen's wallpaper from GRUB until the kernel takes over.
+
+usage: grub-wallpaper apply [--auto] | off | status
+
+The pywal hook in the dotfiles (programs/greetd.nix) writes, as the user,
+/var/lib/greetd-pywal/grub.jpg: the wallpaper at 1920x1080, a baseline JPEG.
+That hook cannot write /boot, so this runs as root (ujust grub-wallpaper, or
+grub-wallpaper.path after every wal run, and after bootupd updates GRUB) and
+writes:
+  /boot/grub2/custom.cfg     from /usr/share/mshnwq-os/grub; grub.cfg sources
+                             it last. It is the only switch.
+  /boot/grub2/wallpaper.jpg  grub.jpg, copied byte for byte
+  /boot/grub2/x86_64-efi/    the GRUB modules `background_image` needs and
+                             Fedora's signed grubx64.efi lacks
+                             (build_files/46-grub-modules.sh), only those of
+                             the GRUB this image installs
+
+No theme: GRUB's own menu, its own font and colours, shows over the wallpaper
+when Esc is pressed. The JPEG is copied after its header is parsed (baseline,
+8 bits, three components, 4:2:0 or 4:4:4, at most 1920x1080, at most 4 MiB, an
+end marker): GRUB decodes it itself, so /var/lib/greetd-pywal, which the user
+owns, is an input to GRUB's decoder; with Secure Boot off GRUB is no trust
+boundary, and `ujust boot-skip-shim` refuses to run with it on. A missing or
+invalid JPEG leaves a black screen instead of the wallpaper; custom.cfg is
+written either way.
+
+`apply --auto` (grub-wallpaper.path, bootloader-update.service) only updates
+what `apply` installed: nothing is written to /boot until someone runs
+`ujust grub-wallpaper`, and `ujust grub-wallpaper off` stops the updates too.
+"""
+
+import fcntl
+import os
+import shutil
+import stat
+import struct
+import sys
+import time
+
+SRC = "/var/lib/greetd-pywal"
+JPEG = f"{SRC}/grub.jpg"
+SHARE = "/usr/share/mshnwq-os/grub"
+BOOT = "/boot/grub2"
+CUSTOM = f"{BOOT}/custom.cfg"
+WALLPAPER = f"{BOOT}/wallpaper.jpg"
+# What the grub-theme script this replaced left in /boot; removed on apply/off.
+OLD_THEME = f"{BOOT}/themes/nixbootc"
+MODULES_SRC = f"{SHARE}/modules"
+MODULES_DST = f"{BOOT}/x86_64-efi"
+# What build_files/46-grub-modules.sh takes out of GRUB's package: the ones this
+# script owns in MODULES_DST, so it can remove them with no image copy to read.
+MODULES = ("gfxterm_background", "video_colors", "extcmd", "bufio", "bitmap_scale")
+# bootupd's payload: the directory is named after the GRUB it installs on the
+# ESP ("1:2.12-83.fc45"), the version the modules have to come from.
+PAYLOAD = "/usr/lib/efi/grub2"
+LOCK = "/run/grub-wallpaper.lock"
+
+MAX_W, MAX_H = 1920, 1080
+MAX_JPEG = 4 << 20
+
+
+def log(msg):
+    print(f"grub-wallpaper: {msg}", file=sys.stderr)
+
+
+def read_user_file(path, limit):
+    """Read a file from the user-writable source directory: no symlinks, only a
+    regular file, at most `limit` bytes. None if absent or unsuitable."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        log(f"cannot open {path}: {e.strerror}")
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            log(f"{path} is not a regular file")
+            return None
+        data = b""
+        while len(data) <= limit:
+            chunk = os.read(fd, min(1 << 20, limit + 1 - len(data)))
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > limit:
+            log(f"{path} is over {limit} bytes")
+            return None
+        return data
+    finally:
+        os.close(fd)
+
+
+def jpeg_size(data):
+    """(width, height) of a JPEG GRUB's decoder takes, else a ValueError.
+    Walks the markers up to the start of the scan."""
+    if data[:3] != b"\xff\xd8\xff":
+        raise ValueError("not a JPEG")
+    pos = 2
+    while pos + 4 <= len(data):
+        if data[pos] != 0xFF:
+            raise ValueError("bad marker")
+        marker = data[pos + 1]
+        if marker == 0xFF:                      # fill byte
+            pos += 1
+            continue
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:    # no length field
+            pos += 2
+            continue
+        (length,) = struct.unpack(">H", data[pos + 2:pos + 4])
+        if length < 2 or pos + 2 + length > len(data):
+            raise ValueError("truncated")
+        body = data[pos + 4:pos + 2 + length]
+        if marker == 0xC0:                      # baseline, Huffman
+            if len(body) < 6:
+                raise ValueError("short SOF0")
+            precision, height, width, ncomp = struct.unpack(">BHHB", body[:6])
+            if precision != 8 or ncomp != 3 or len(body) != 6 + 3 * ncomp:
+                raise ValueError("not 8-bit with three components")
+            sampling = [body[6 + 3 * i + 1] for i in range(3)]
+            if sampling not in ([0x22, 0x11, 0x11], [0x11, 0x11, 0x11]):
+                raise ValueError("sampling is not 4:2:0 or 4:4:4")
+            return width, height
+        if marker in (0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            raise ValueError("progressive, extended or arithmetic coding")
+        if marker == 0xDA:                      # the scan began with no SOF0
+            break
+        pos += 2 + length
+    raise ValueError("no baseline frame header")
+
+
+def load_jpeg():
+    """(bytes, width, height) of grub.jpg, or None."""
+    data = read_user_file(JPEG, MAX_JPEG)
+    if data is None:
+        return None
+    try:
+        w, h = jpeg_size(data)
+    except ValueError as e:
+        log(f"{JPEG}: {e}")
+        return None
+    if not (16 <= w <= MAX_W and 16 <= h <= MAX_H):
+        log(f"{JPEG} is {w}x{h}, outside 16x16..{MAX_W}x{MAX_H}")
+        return None
+    if data.rstrip(b"\0")[-2:] != b"\xff\xd9":
+        log(f"{JPEG} does not end with an end-of-image marker")
+        return None
+    return data, w, h
+
+
+def boot_writable():
+    try:
+        return not (os.statvfs(BOOT).f_flag & os.ST_RDONLY)
+    except FileNotFoundError:
+        return False
+
+
+def write_atomic(path, data):
+    """Write next to the target and rename, so GRUB never reads half a file."""
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            if f.read() == data:
+                return False
+    tmp = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.new")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+    return True
+
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def wait_for_hook():
+    """wal-greetd writes into a .new.* directory and then renames the files
+    into place. The path unit fires on the first of those changes, so wait
+    until the hook is done (at most a minute) before reading."""
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        time.sleep(2)
+        try:
+            if not any(n.startswith(".new.") for n in os.listdir(SRC)):
+                return
+        except FileNotFoundError:
+            return
+    log("the pywal hook is still writing after 60 s, using what is there")
+
+
+def payload_version():
+    """The GRUB version bootupd installs on the ESP, or None."""
+    try:
+        names = os.listdir(PAYLOAD)
+    except OSError:
+        return None
+    return names[0] if len(names) == 1 else None
+
+
+def module_names():
+    try:
+        return sorted(n for n in os.listdir(MODULES_SRC) if n.endswith(".mod"))
+    except OSError:
+        return []
+
+
+def remove_modules():
+    """Remove the modules this script copies; the directory too, if now empty."""
+    removed = 0
+    for name in (f"{m}.mod" for m in MODULES):
+        try:
+            os.unlink(f"{MODULES_DST}/{name}")
+            removed += 1
+        except FileNotFoundError:
+            pass
+    try:
+        os.rmdir(MODULES_DST)
+    except OSError:
+        pass
+    return removed
+
+
+def sync_modules():
+    """Put the image's GRUB modules into /boot, if they are those of its GRUB.
+    GRUB loads them from $prefix/x86_64-efi, and an insmod of a module built
+    for another GRUB is not safe, so on a mismatch there are none at all: no
+    wallpaper, but GRUB boots as before. Returns (files changed, copied)."""
+    names = module_names()
+    if not names:
+        log("this image carries no GRUB modules (46-grub-modules.sh): the "
+            "wallpaper will not show")
+        return remove_modules(), False
+    try:
+        with open(f"{MODULES_SRC}/GRUB_VERSION") as f:
+            built_for = f.read().strip()
+    except OSError:
+        built_for = None
+    installed = payload_version()
+    if not built_for or built_for != installed:
+        log(f"the image's GRUB modules are for GRUB {built_for}, its GRUB is "
+            f"{installed}: not copied (and none left in /boot)")
+        return remove_modules(), False
+    os.makedirs(MODULES_DST, mode=0o700, exist_ok=True)
+    changed = 0
+    for name in names:
+        with open(f"{MODULES_SRC}/{name}", "rb") as f:
+            changed += write_atomic(f"{MODULES_DST}/{name}", f.read())
+    fsync_dir(MODULES_DST)
+    return changed, True
+
+
+def remove_old_theme():
+    """The theme directory the old grub-theme script wrote, if any."""
+    if not os.path.isdir(OLD_THEME):
+        return 0
+    shutil.rmtree(OLD_THEME)
+    try:
+        os.rmdir(os.path.dirname(OLD_THEME))
+    except OSError:
+        pass
+    return 1
+
+
+def apply(auto):
+    if auto and not os.path.exists(CUSTOM):
+        print("grub-wallpaper: not installed (run `ujust grub-wallpaper`), nothing to update")
+        return 0
+    if not boot_writable():
+        log(f"{BOOT} is missing or read-only. This needs /boot mounted read-write, "
+            "as it is from the laptop's /etc/fstab; a fresh bootc install mounts it read-only")
+        return 1
+    if auto:
+        wait_for_hook()
+
+    jpeg = load_jpeg()
+    changed = remove_old_theme()
+    if jpeg:
+        changed += write_atomic(WALLPAPER, jpeg[0])
+    elif os.path.exists(WALLPAPER):
+        os.unlink(WALLPAPER)
+        changed += 1
+    changed_modules, have_modules = sync_modules()
+    changed += changed_modules
+    # custom.cfg last: it is what makes GRUB read the others.
+    with open(f"{SHARE}/custom.cfg", "rb") as f:
+        changed += write_atomic(CUSTOM, f.read())
+    fsync_dir(BOOT)
+
+    what = f"{jpeg[1]}x{jpeg[2]} wallpaper" if jpeg else "no wallpaper (no valid grub.jpg)"
+    print(f"grub-wallpaper: {changed} file(s) updated in /boot ({what}, "
+          f"{'with' if have_modules else 'without'} GRUB modules)")
+    return 0
+
+
+def off():
+    if not boot_writable():
+        log(f"{BOOT} is missing or read-only")
+        return 1
+    removed = 0
+    # custom.cfg first: without it GRUB reads none of the rest.
+    for path in (CUSTOM, WALLPAPER):
+        if os.path.exists(path):
+            os.unlink(path)
+            removed += 1
+    removed += remove_old_theme() + remove_modules()
+    fsync_dir(BOOT)
+    print("grub-wallpaper: removed, GRUB is back to its plain menu and grub.cfg's timeout"
+          if removed else "grub-wallpaper: was not installed")
+    return 0
+
+
+def status():
+    installed = os.path.exists(CUSTOM)
+    print(f"installed:   {'yes' if installed else 'no'} ({CUSTOM})")
+    print(f"auto update: {'on' if installed else 'off'} (grub-wallpaper.path, after each wal run)")
+    print(f"/boot:       {'read-write' if boot_writable() else 'read-only or missing'}")
+    print(f"source:      {JPEG} {'present' if os.path.exists(JPEG) else 'missing'}")
+    if os.path.exists(WALLPAPER):
+        print(f"wallpaper:   {WALLPAPER}, {os.path.getsize(WALLPAPER) // 1024} KiB")
+    else:
+        print(f"wallpaper:   {WALLPAPER} missing")
+    if os.path.isdir(OLD_THEME):
+        print(f"old theme:   {OLD_THEME} still there (the next apply removes it)")
+    present = [n for n in module_names() if os.path.exists(f"{MODULES_DST}/{n}")]
+    print(f"modules:     {len(present)} of {len(module_names())} in {MODULES_DST} "
+          f"(GRUB {payload_version()})")
+    return 0
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] not in ("apply", "off", "status") or \
+            argv[2:] not in ([], ["--auto"]) or (argv[2:] and argv[1] != "apply"):
+        print(__doc__.split("\n\n")[1], file=sys.stderr)
+        return 2
+    # status too: /boot/grub2 is 0700 root, so as a user every file there
+    # looks missing and status would say "not installed".
+    if os.geteuid() != 0:
+        log("run as root, e.g. `ujust grub-wallpaper`")
+        return 1
+    if argv[1] == "status":
+        return status()
+    with open(LOCK, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return apply(auto=argv[2:] == ["--auto"]) if argv[1] == "apply" else off()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -355,21 +355,22 @@ setup-waydroid ACTION="" SYSTEM="":
     fi
 
 
-# GRUB menu: shown for 2 s on every boot, themed from the login screen's pywal
-# palette and wallpaper (/var/lib/greetd-pywal, written by the dotfiles).
-# After the first `ujust grub-theme`, every wal run re-themes it on its own.
-#   ujust grub-theme          install it, or rebuild it now
-#   ujust grub-theme off      back to the plain menu and grub.cfg's timeout
-#   ujust grub-theme status
+# GRUB: no menu (tap Esc for it), and the login screen's wallpaper
+# (/var/lib/greetd-pywal/grub.jpg, written by the dotfiles) on screen from
+# GRUB until the kernel takes over. No theme. After the first
+# `ujust grub-wallpaper`, every wal run copies the wallpaper again on its own.
+#   ujust grub-wallpaper          install it, or copy the wallpaper now
+#   ujust grub-wallpaper off      back to the plain menu and grub.cfg's 3 s timeout
+#   ujust grub-wallpaper status
 # A bootc upgrade never touches /boot, so this is not undone by a rollback:
-# use `off`. Details: /usr/libexec/mshnwq-os/grub-theme.
-grub-theme ACTION="apply":
+# use `off`. Details: /usr/libexec/mshnwq-os/grub-wallpaper.
+grub-wallpaper ACTION="apply":
     #!/usr/bin/env bash
     set -euo pipefail
     case "{{ACTION}}" in
       # status needs root too: /boot/grub2 is readable only by root.
-      apply|off|status) sudo /usr/libexec/mshnwq-os/grub-theme "{{ACTION}}" ;;
-      *) echo "usage: ujust grub-theme [apply|off|status]" >&2; exit 2 ;;
+      apply|off|status) sudo /usr/libexec/mshnwq-os/grub-wallpaper "{{ACTION}}" ;;
+      *) echo "usage: ujust grub-wallpaper [apply|off|status]" >&2; exit 2 ;;
     esac
 
 
