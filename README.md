@@ -17,7 +17,7 @@ The OS is not installed and then patched by hand. It is **built** in CI, **signe
 | **Base** | [`quay.io/fedora/fedora-bootc:45`](https://quay.io/repository/fedora/fedora-bootc), upstream Fedora with nothing in between |
 | **Image** | `ghcr.io/mshnwq/nixbootc`, **860 MB** to download, cosign-signed |
 | **Boot** | **8.2 s** from power on to the login screen on the laptop it runs on, 3.4 s of it firmware ([how](https://github.com/Mshnwq/NixBootc/wiki/Boot-time)) |
-| **CI** | a push becomes a published, signed image in **under 4 minutes** ([how](https://github.com/Mshnwq/NixBootc/wiki/CI-v2.0)) |
+| **CI** | a push becomes a published, signed image in **~3 minutes** ([how](https://github.com/Mshnwq/NixBootc/wiki/CI-v2.0)) |
 | **Desktop** | Hyprland, from Nix and home-manager, not from the image |
 | **Login** | greetd + a patched tuigreet in kmscon, themed from the wallpaper's palette |
 
@@ -104,7 +104,7 @@ No gaming stack, no KDE or Qt applications, no RPMFusion codecs, no GTK audio or
 
 A cold boot takes **8.2 s** on the laptop, down from 22.1 s:
 
-```
+```text
 Startup finished in 3.419s (firmware) + 944ms (loader) + 705ms (kernel) + 961ms (initrd) + 2.175s (userspace) = 8.207s
 ```
 
@@ -220,7 +220,7 @@ ujust                        # every recipe
 
 **Updates are manual, on purpose.** `fedora-bootc` enables `bootc-fetch-apply-updates.timer`, which downloads an image and reboots into it on its own schedule. On a laptop that's a reboot arriving mid-task, so the image disables it. Upgrade when it suits you; to get the timer back on one machine, `sudo systemctl enable --now bootc-fetch-apply-updates.timer`.
 
-Builds run on every push to `main` (except README-only ones) and on pull requests. The base image moves independently of this repo, so an occasional manual **Run workflow** pulls in upstream Fedora updates.
+Builds run on every push to `main` and on pull requests. The base image moves independently of this repo, so an occasional manual **Run workflow** pulls in upstream Fedora updates.
 
 ### When the greeter is plain
 
@@ -303,7 +303,7 @@ The guards are the point. `dnf remove` also removes reverse dependencies, so a o
 
 ## How CI works
 
-One job on GitHub Actions, from push to signed image in **under 4 minutes** with warm caches (about 8.5 before):
+One job on GitHub Actions, from push to signed image in **~3 minutes** with warm caches (about 8.5 before):
 
 ```mermaid
 flowchart LR
