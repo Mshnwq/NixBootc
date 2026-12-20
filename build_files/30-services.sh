@@ -298,3 +298,12 @@ for u in systemd-homed.service systemd-homed-activate.service systemd-homed-firs
   fi
   systemctl mask "$u"
 done
+
+# systemd-update-utmp writes the boot record to /var/log/wtmp (and an audit
+# message), ordered right before sysinit.target, after tmpfiles-setup: 125 ms
+# on the boot path (laptop, 2026-12-20). Masked, `last reboot` has no new
+# records and wtmp no shutdown ones; logins and `who` go through logind.
+systemctl mask systemd-update-utmp.service
+
+# Journal headroom for the next boot's flush (journal-headroom.service).
+systemctl enable journal-headroom.service
