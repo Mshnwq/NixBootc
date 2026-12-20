@@ -43,8 +43,13 @@ replace_unit_line() {
 systemctl enable greetd
 
 # Use wpa_supplicant, not iwd (backend selected in NetworkManager/conf.d).
+# Unmasked but not enabled: NetworkManager starts it through D-Bus
+# (fi.w1.wpa_supplicant1, SystemdService=wpa_supplicant.service) as soon as NM
+# starts, as on stock Fedora. Enabled, it was in multi-user.target as
+# Type=dbus, and graphical.target waited +418 ms for its bus name (laptop,
+# 2026-12-20). Wi-Fi still connects the same way.
 systemctl unmask wpa_supplicant
-systemctl enable wpa_supplicant
+systemctl disable wpa_supplicant
 
 # Tailscale. Enabled, unlike bluetooth below -- the distinction is cost. An
 # idle tailscaled holds no radio and draws no power worth measuring until a
@@ -307,3 +312,15 @@ systemctl mask systemd-update-utmp.service
 
 # Journal headroom for the next boot's flush (journal-headroom.service).
 systemctl enable journal-headroom.service
+
+# sssd: not used (authselect profile "local", no /etc/sssd/sssd.conf), so its
+# conditions skip it on every boot. But its default dependencies put that
+# check after basic.target, and nss-user-lookup.target and
+# systemd-user-sessions (so logind and greetd) are ordered after it: 0.12 s
+# after basic.target (laptop, 2026-12-20). Masked, the ordering goes. A move
+# to sssd (an authselect sssd profile) has to unmask it.
+if [[ -e /etc/sssd/sssd.conf ]]; then
+  echo "30-services.sh: /etc/sssd/sssd.conf exists, sssd is in use; not masking it" >&2
+  exit 1
+fi
+systemctl mask sssd.service
