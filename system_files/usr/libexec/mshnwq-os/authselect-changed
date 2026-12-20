@@ -1,0 +1,14 @@
+#!/bin/sh
+# For authselect-apply-changes.service (its drop-in 20-only-on-change.conf).
+#   authselect-changed          exit 0 if the authselect profiles or the
+#                               selection changed since the last --stamp
+#   authselect-changed --stamp  store the current checksum
+stamp=/var/lib/mshnwq-os/authselect.sum
+sum=$(cat /etc/authselect/authselect.conf /usr/share/authselect/default/*/* \
+          /etc/authselect/custom/*/* 2>/dev/null | cksum)
+if [ "$1" = --stamp ]; then
+  mkdir -p "${stamp%/*}"
+  printf '%s\n' "$sum" > "$stamp"
+  exit 0
+fi
+[ "$sum" != "$(cat "$stamp" 2>/dev/null)" ]

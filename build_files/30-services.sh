@@ -160,9 +160,17 @@ disable_if_present waydroid-container.service
 # no deployment ever has it.
 disable_if_present bootc-fetch-apply-updates.timer
 
-# plymouth-quit-wait.service is deliberately left alone. greetd is ordered after
-# it, and it has to be: kmscon needs DRM master, which plymouth holds until it
-# has quit.
+# No boot splash. plymouth stays installed (removing it from the dnf
+# transaction can shift system UIDs, see 10-packages.sh), so its units are
+# masked: even without `rhgb`, plymouth-read-write held sysinit.target for
+# 0.57 s, and greetd waited for plymouth-quit-wait. dracut leaves plymouth out of
+# the initramfs (60-splash.conf).
+for u in plymouth-start plymouth-read-write plymouth-quit plymouth-quit-wait \
+         plymouth-switch-root plymouth-switch-root-initramfs plymouth-halt \
+         plymouth-reboot plymouth-poweroff plymouth-kexec; do
+  [[ -e /usr/lib/systemd/system/$u.service ]] || continue
+  systemctl mask "$u.service"
+done
 
 # BOOT OPTIMIZATION FIXES
 disable_if_present NetworkManager-wait-online.service
@@ -275,6 +283,18 @@ for u in systemd-pcrphase-sysinit.service systemd-pcrphase.service \
   if ! grep -qxE 'ConditionSecurity=measured-(os|uki)' "/usr/lib/systemd/system/${u}"; then
     echo "30-services.sh: ${u} no longer has ConditionSecurity=measured-os/uki" >&2
     exit 1
+  fi
+  systemctl mask "$u"
+done
+
+# systemd-homed: no homed users here (homectl list: none; pam_systemd_home is
+# not in the authselect profile's PAM stack), but greetd waited for it through
+# systemd-user-sessions: homed started 0.06-0.23 s right before greetd on every
+# boot (laptop, 2026-12-20). Masked with its activation and first-boot units.
+for u in systemd-homed.service systemd-homed-activate.service systemd-homed-firstboot.service; do
+  if [[ -z "$(systemctl list-unit-files --no-legend "$u" 2>/dev/null)" ]]; then
+    echo "skip: ${u} is not present on this base"
+    continue
   fi
   systemctl mask "$u"
 done

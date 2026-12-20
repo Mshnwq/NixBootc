@@ -272,15 +272,21 @@ both on every wallpaper change), and fails open to an unprivileged plain
 `tuigreet` reads the same session directory, so the Hyprland entry stays selectable. If it looks
 wrong, see [When the greeter is plain](#when-the-greeter-is-plain).
 
-**Boot splash** — `plymouth` with Fedora's `bgrt` theme. The firmware leaves the vendor logo in an
-ACPI table (BGRT); plymouth redraws it where the firmware had it and puts our own
-`system_files/usr/share/plymouth/themes/spinner/watermark.png` below. To change the logo, replace that
-PNG (transparent, about 170×35) and rebuild. The splash has to be in the initramfs, so
-`50-initramfs.sh` regenerates it and fails the build if anything the base's initramfs had is missing.
+**No boot splash.** plymouth cost boot time in the initrd and before `sysinit.target`: once it took
+over i915, the panel's full modeset (~1.1 s) landed in its way wherever it ran. So it is off:
+`build_files/30-services.sh` masks its units and `60-splash.conf` leaves it out of the initramfs. The
+package stays installed (taking it out of the dnf transaction can shift system UIDs). i915 stays in the
+initramfs (`dracut.conf.d/63-i915.conf`) and udev loads it there; nothing waits for its modeset.
+Instead of the splash, GRUB shows our logo (`system_files/usr/share/plymouth/themes/spinner/watermark.png`,
+centred on black) once the menu closes, and the kernel leaves it on screen until i915 takes the display
+over. It is part of the GRUB theme, so it needs `ujust grub-theme` (run it again after the upgrade that
+brings it).
+`50-initramfs.sh` still regenerates the initramfs and fails the build if anything the base's initramfs
+had is missing, apart from a listed few.
 
 **i915 is unsigned.** `50-initramfs.sh` stores the i915 module unpacked and renames its ftrace record
 list (`build_files/elf-mcount.py`): ftrace checked every record against every symbol at load, ~0.9 s
-of CPU while the initrd waited for i915. The edit breaks the signature, so the build removes it; the
+of CPU in the initrd. The edit breaks the signature, so the build removes it; the
 kernel loads the module and logs "module verification failed ... tainting kernel" once per boot.
 **Turning on Secure Boot (or `module.sig_enforce=1`) would make the kernel refuse i915: no GPU driver.**
 
