@@ -274,7 +274,10 @@ wrong, see [When the greeter is plain](#when-the-greeter-is-plain).
 
 **No boot splash.** plymouth cost boot time in the initrd and before `sysinit.target`, so it is off:
 `build_files/30-services.sh` masks its units and `60-splash.conf` leaves it out of the initramfs. The
-package stays installed (taking it out of the dnf transaction can shift system UIDs).
+package stays installed (taking it out of the dnf transaction can shift system UIDs). Instead GRUB
+shows our logo (`system_files/usr/share/plymouth/themes/spinner/watermark.png`, centred on black) once
+the menu closes, and the kernel leaves it on screen until i915 takes the display over. It is part of
+the GRUB theme, so it needs `ujust grub-theme` (run it again after the upgrade that brings it).
 `50-initramfs.sh` still regenerates the initramfs and fails the build if anything the base's initramfs
 had is missing, apart from a listed few.
 
