@@ -21,8 +21,12 @@ img="/usr/lib/modules/${kver}/initramfs.img"
 # with xz on the laptop, 2026-12-20). Unpacked here, before dracut copies it.
 # The module signature is appended before compression, so it survives.
 i915_ko="$(modinfo -k "$kver" -n i915)"
+# The base image hard-links identical files (ostree), and `xz -d` refuses a
+# file with more than one link, so write a new file and drop this link.
 if [[ $i915_ko == *.ko.xz ]]; then
-  xz -d "$i915_ko"
+  xz -dc "$i915_ko" > "${i915_ko%.xz}"
+  chmod 0644 "${i915_ko%.xz}"
+  rm -f "$i915_ko"
   depmod -a "$kver"
 fi
 if [[ "$(modinfo -k "$kver" -n i915)" != *.ko ]]; then
