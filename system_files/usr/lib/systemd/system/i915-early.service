@@ -16,6 +16,15 @@
 # switch-root. plymouth is gone now, so nothing waits for the modeset.
 # If the load never finishes, the real root's udev loads i915 as usual: the
 # blacklist exists only inside the initramfs.
+#
+# async_probe=1: at the switch, systemd sends SIGTERM to every initrd process
+# whose argv[0] does not start with '@'. modprobe was still inside i915's
+# probe, which then failed with -12 (it could not create its kernel threads),
+# and the GPU was left without a driver on both test boots (2026-12-20). With
+# async_probe the probe runs in a kernel thread, which the signal cannot
+# reach, and modprobe returns once the driver is registered. A kill during
+# the short load before that makes the load fail, and the real root's udev
+# then loads i915 as above.
 [Unit]
 Description=Load i915 in the background, finishing after the switch to the real root
 DefaultDependencies=no
@@ -25,4 +34,4 @@ IgnoreOnIsolate=yes
 
 [Service]
 Type=exec
-ExecStart=/usr/bin/modprobe i915
+ExecStart=/usr/bin/modprobe i915 async_probe=1
