@@ -16,7 +16,7 @@ on:
       # own package instead of over this one's `latest`.
       - main
     paths-ignore:
-      - "**/README.md"
+      - "**/*.md"
   workflow_dispatch:
 
 env:
