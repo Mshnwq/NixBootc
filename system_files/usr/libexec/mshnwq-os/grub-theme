@@ -5,22 +5,31 @@ usage: grub-theme apply [--auto] | off | status
 
 The pywal hook in the dotfiles (programs/greetd.nix) writes, as the user:
   /var/lib/greetd-pywal/colors    16 lines of #rrggbb
-  /var/lib/greetd-pywal/grub.ppm  1920x1080 dimmed wallpaper (binary PPM)
-  /var/lib/greetd-pywal/wall.ppm  the greeter's 480x270 copy, used if grub.ppm
-                                  is missing
+  /var/lib/greetd-pywal/grub.jpg  1920x1080 dimmed wallpaper, a baseline JPEG
+  /var/lib/greetd-pywal/grub.ppm  the same as a binary PPM, as it wrote it
+                                  before; used only when there is no grub.jpg
+  /var/lib/greetd-pywal/wall.ppm  the greeter's 480x270 copy, used when neither
+                                  of those is there
 That hook cannot write /boot, so this runs as root (ujust grub-theme, or
-grub-theme.path after every wal run) and writes:
+grub-theme.path after every wal run and after bootupd updates GRUB) and writes:
   /boot/grub2/custom.cfg              from /usr/share/mshnwq-os/grub; grub.cfg
                                       sources it last. It is the only switch.
-  /boot/grub2/themes/nixbootc/        theme.txt, background.png, box images,
-                                      fonts, boot.png (the logo GRUB leaves on
-                                      screen while the kernel starts)
+  /boot/grub2/themes/nixbootc/        theme.txt, background.jpg (the wallpaper,
+                                      copied), box images, fonts
+  /boot/grub2/x86_64-efi/             the GRUB modules `background_image` needs
+                                      and Fedora's signed grubx64.efi lacks
+                                      (build_files/46-grub-modules.sh), only
+                                      those of the GRUB this image installs
 
-The inputs are user-writable and GRUB parses the outputs before the OS starts,
-so nothing is copied through: the palette is checked line by line and only
-re-emitted as #rrggbb, the PPM is parsed strictly, and every PNG is encoded
-here. A missing or invalid palette uses DEFAULT_PALETTE; a missing or invalid
-image gives a plain background. Either way the result is a complete theme.
+The palette is checked line by line and only re-emitted as #rrggbb. The JPEG
+is copied byte for byte after its header is parsed (baseline, 8 bits, three
+components, 4:2:0 or 4:4:4, at most 1920x1080, at most 4 MiB): GRUB decodes it
+itself, as it would any file on /boot. That makes /var/lib/greetd-pywal, which
+the user owns, an input to GRUB's own decoder; with Secure Boot off GRUB is no
+trust boundary, and `ujust boot-skip-shim` refuses to run with it on. A PPM,
+if that is all there is, is parsed strictly and re-encoded as a PNG. A missing
+or invalid palette uses DEFAULT_PALETTE; a missing or invalid image gives a
+plain background. Either way the result is a complete theme.
 
 `apply --auto` (grub-theme.path) only updates a theme that `apply` installed:
 nothing is written to /boot until someone runs `ujust grub-theme`, and
@@ -38,21 +47,27 @@ import zlib
 
 SRC = "/var/lib/greetd-pywal"
 COLORS = f"{SRC}/colors"
-IMAGES = (f"{SRC}/grub.ppm", f"{SRC}/wall.ppm")
+JPEG = f"{SRC}/grub.jpg"
+PPMS = (f"{SRC}/grub.ppm", f"{SRC}/wall.ppm")
 SHARE = "/usr/share/mshnwq-os/grub"
 FONTS = f"{SHARE}/fonts"
 BOOT = "/boot/grub2"
 CUSTOM = f"{BOOT}/custom.cfg"
 THEME = f"{BOOT}/themes/nixbootc"
+MODULES_SRC = f"{SHARE}/modules"
+MODULES_DST = f"{BOOT}/x86_64-efi"
+# What build_files/46-grub-modules.sh takes out of GRUB's package: the ones this
+# script owns in MODULES_DST, so it can remove them with no image copy to read.
+MODULES = ("gfxterm_background", "video_colors", "extcmd", "bufio", "bitmap_scale")
+# bootupd's payload: the directory is named after the GRUB it installs on the
+# ESP ("1:2.12-83.fc45"), the version the modules have to come from.
+PAYLOAD = "/usr/lib/efi/grub2"
 LOCK = "/run/grub-theme.lock"
 
 MAX_W, MAX_H = 1920, 1080
 MAX_PPM = 64 + MAX_W * MAX_H * 3
+MAX_JPEG = 4 << 20
 FONT_FILES = ("regular-16.pf2", "regular-24.pf2", "bold-32.pf2")
-# The boot logo: an image file, not user input. GRUB shows boot.png once the
-# menu closes and the kernel leaves it on screen until i915 takes over.
-LOGO = "/usr/share/plymouth/themes/spinner/watermark.png"
-BOOT_W, BOOT_H = 1920, 1080
 
 # The laptop's palette on 2026-12-18, for when /var/lib/greetd-pywal has none.
 DEFAULT_PALETTE = [
@@ -108,7 +123,7 @@ def load_palette():
 
 def load_image():
     """(width, height, rgb bytes) from the first valid PPM, or None."""
-    for path in IMAGES:
+    for path in PPMS:
         data = read_user_file(path, MAX_PPM)
         if data is None:
             continue
@@ -131,6 +146,63 @@ def load_image():
     return None
 
 
+def jpeg_size(data):
+    """(width, height) of a JPEG GRUB's decoder takes, else a ValueError.
+    Walks the markers up to the start of the scan."""
+    if data[:3] != b"\xff\xd8\xff":
+        raise ValueError("not a JPEG")
+    pos = 2
+    while pos + 4 <= len(data):
+        if data[pos] != 0xFF:
+            raise ValueError("bad marker")
+        marker = data[pos + 1]
+        if marker == 0xFF:                      # fill byte
+            pos += 1
+            continue
+        if marker == 0x01 or 0xD0 <= marker <= 0xD8:    # no length field
+            pos += 2
+            continue
+        (length,) = struct.unpack(">H", data[pos + 2:pos + 4])
+        if length < 2 or pos + 2 + length > len(data):
+            raise ValueError("truncated")
+        body = data[pos + 4:pos + 2 + length]
+        if marker == 0xC0:                      # baseline, Huffman
+            if len(body) < 6:
+                raise ValueError("short SOF0")
+            precision, height, width, ncomp = struct.unpack(">BHHB", body[:6])
+            if precision != 8 or ncomp != 3 or len(body) != 6 + 3 * ncomp:
+                raise ValueError("not 8-bit with three components")
+            sampling = [body[6 + 3 * i + 1] for i in range(3)]
+            if sampling not in ([0x22, 0x11, 0x11], [0x11, 0x11, 0x11]):
+                raise ValueError("sampling is not 4:2:0 or 4:4:4")
+            return width, height
+        if marker in (0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            raise ValueError("progressive, extended or arithmetic coding")
+        if marker == 0xDA:                      # the scan began with no SOF0
+            break
+        pos += 2 + length
+    raise ValueError("no baseline frame header")
+
+
+def load_jpeg():
+    """(bytes, width, height) of grub.jpg, or None."""
+    data = read_user_file(JPEG, MAX_JPEG)
+    if data is None:
+        return None
+    try:
+        w, h = jpeg_size(data)
+    except ValueError as e:
+        log(f"{JPEG}: {e}")
+        return None
+    if not (16 <= w <= MAX_W and 16 <= h <= MAX_H):
+        log(f"{JPEG} is {w}x{h}, outside 16x16..{MAX_W}x{MAX_H}")
+        return None
+    if data.rstrip(b"\0")[-2:] != b"\xff\xd9":
+        log(f"{JPEG} does not end with an end-of-image marker")
+        return None
+    return data, w, h
+
+
 def png(width, height, pixels, alpha):
     """An 8-bit RGB or RGBA PNG, filter 0 on every row."""
     bpp = 4 if alpha else 3
@@ -144,79 +216,6 @@ def png(width, height, pixels, alpha):
     ihdr = struct.pack(">IIBBBBB", width, height, 8, 6 if alpha else 2, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr)
             + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
-
-
-def read_rgba_png(path):
-    """Width, height and pixels of an 8-bit RGBA non-interlaced PNG, or None."""
-    try:
-        with open(path, "rb") as f:
-            data = f.read()
-        if data[:8] != b"\x89PNG\r\n\x1a\n":
-            raise ValueError("not a PNG")
-        pos, ihdr, idat = 8, None, b""
-        while pos + 8 <= len(data):
-            length, kind = struct.unpack(">I4s", data[pos:pos + 8])
-            body = data[pos + 8:pos + 8 + length]
-            if kind == b"IHDR":
-                ihdr = struct.unpack(">IIBBBBB", body)
-            elif kind == b"IDAT":
-                idat += body
-            elif kind == b"IEND":
-                break
-            pos += 12 + length
-        if ihdr is None:
-            raise ValueError("no IHDR")
-        width, height, depth, ctype, _, _, interlace = ihdr
-        if (depth, ctype, interlace) != (8, 6, 0):
-            raise ValueError("not 8-bit RGBA, non-interlaced")
-        if not (0 < width <= BOOT_W and 0 < height <= BOOT_H):
-            raise ValueError(f"{width}x{height} does not fit {BOOT_W}x{BOOT_H}")
-        raw = zlib.decompress(idat)
-        stride = width * 4
-        if len(raw) != height * (stride + 1):
-            raise ValueError("wrong amount of pixel data")
-        out, prev = bytearray(), bytearray(stride)
-        for y in range(height):
-            kind = raw[y * (stride + 1)]
-            line = bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
-            if kind > 4:
-                raise ValueError(f"filter type {kind}")
-            for i in range(stride if kind else 0):
-                a = line[i - 4] if i >= 4 else 0
-                b = prev[i]
-                c = prev[i - 4] if i >= 4 else 0
-                if kind == 1:
-                    pred = a
-                elif kind == 2:
-                    pred = b
-                elif kind == 3:
-                    pred = (a + b) // 2
-                else:
-                    pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
-                    pred = a if pa <= pb and pa <= pc else (b if pb <= pc else c)
-                line[i] = (line[i] + pred) & 0xFF
-            out += line
-            prev = line
-        return width, height, bytes(out)
-    except (OSError, ValueError, struct.error, zlib.error) as e:
-        log(f"no boot logo from {path}: {e}")
-        return None
-
-
-def boot_logo():
-    """BOOT_W x BOOT_H, black, the logo in the middle; GRUB stretches it to the screen."""
-    logo = read_rgba_png(LOGO)
-    if logo is None:
-        return None
-    width, height, px = logo
-    canvas = bytearray(BOOT_W * BOOT_H * 3)
-    x0, y0 = (BOOT_W - width) // 2, (BOOT_H - height) // 2
-    for y in range(height):
-        for x in range(width):
-            r, g, b, a = px[(y * width + x) * 4:(y * width + x) * 4 + 4]
-            o = ((y0 + y) * BOOT_W + x0 + x) * 3
-            canvas[o:o + 3] = bytes((r * a // 255, g * a // 255, b * a // 255))
-    return png(BOOT_W, BOOT_H, bytes(canvas), alpha=False)
 
 
 def rgba(colour, a=255):
@@ -252,7 +251,7 @@ def theme_txt(c, fonts, background):
     """Same colour roles as the greeter (greetd-wrapper.sh): border c5,
     text c7, prompt c6, time c4, container c0."""
     small, item, mark = fonts["regular-16"], fonts["regular-24"], fonts["bold-32"]
-    image = ('desktop-image: "background.png"\n'
+    image = (f'desktop-image: "{background}"\n'
              'desktop-image-scale-method: "stretch"\n') if background else ""
     return f"""\
 # Written by /usr/libexec/mshnwq-os/grub-theme from {SRC}.
@@ -364,6 +363,67 @@ def wait_for_hook():
     log("the pywal hook is still writing after 60 s, using what is there")
 
 
+def payload_version():
+    """The GRUB version bootupd installs on the ESP, or None."""
+    try:
+        names = os.listdir(PAYLOAD)
+    except OSError:
+        return None
+    return names[0] if len(names) == 1 else None
+
+
+def module_names():
+    try:
+        return sorted(n for n in os.listdir(MODULES_SRC) if n.endswith(".mod"))
+    except OSError:
+        return []
+
+
+def remove_modules():
+    """Remove the modules this script copies; the directory too, if now empty."""
+    removed = 0
+    for name in (f"{m}.mod" for m in MODULES):
+        try:
+            os.unlink(f"{MODULES_DST}/{name}")
+            removed += 1
+        except FileNotFoundError:
+            pass
+    try:
+        os.rmdir(MODULES_DST)
+    except OSError:
+        pass
+    return removed
+
+
+def sync_modules():
+    """Put the image's GRUB modules into /boot, if they are those of its GRUB.
+    GRUB loads them from $prefix/x86_64-efi, and an insmod of a module built
+    for another GRUB is not safe, so on a mismatch there are none at all: no
+    wallpaper behind the menu, but a menu. Returns (files changed, copied)."""
+    names = module_names()
+    if not names:
+        log("this image carries no GRUB modules (46-grub-modules.sh): the "
+            "wallpaper will not show while the kernel starts")
+        return remove_modules(), False
+    try:
+        with open(f"{MODULES_SRC}/GRUB_VERSION") as f:
+            built_for = f.read().strip()
+    except OSError:
+        built_for = None
+    installed = payload_version()
+    if not built_for or built_for != installed:
+        log(f"the image's GRUB modules are for GRUB {built_for}, its GRUB is "
+            f"{installed}: not copied (and none left in /boot)")
+        return remove_modules(), False
+    os.makedirs(MODULES_DST, mode=0o700, exist_ok=True)
+    changed = 0
+    for name in names:
+        with open(f"{MODULES_SRC}/{name}", "rb") as f:
+            changed += write_atomic(f"{MODULES_DST}/{name}", f.read())
+    fsync_dir(MODULES_DST)
+    return changed, True
+
+
 def apply(auto):
     if auto and not os.path.exists(CUSTOM):
         print("grub-theme: not installed (run `ujust grub-theme`), nothing to update")
@@ -376,18 +436,19 @@ def apply(auto):
         wait_for_hook()
 
     c = load_palette()
-    image = load_image()
+    jpeg = load_jpeg()
+    image = None if jpeg else load_image()
     fonts = font_names()
 
     files = {}
     for name in FONT_FILES:
         with open(f"{FONTS}/{name}", "rb") as f:
             files[name] = f.read()
-    if image:
+    if jpeg:
+        files["background.jpg"] = jpeg[0]
+    elif image:
         files["background.png"] = png(*image, alpha=False)
-    logo = boot_logo()
-    if logo:
-        files["boot.png"] = logo
+    background = next((n for n in ("background.jpg", "background.png") if n in files), None)
     # Menu: the greeter's container colour, 85% opaque, with a border in c5.
     files.update(box("menu", c[5], c[0], 217, edge=2))
     # Selected entry: a solid c5 bar with c0 text.
@@ -397,21 +458,29 @@ def apply(auto):
     changed = 0
     for name, data in files.items():
         changed += write_atomic(f"{THEME}/{name}", data)
-    if not image and os.path.exists(f"{THEME}/background.png"):
-        os.unlink(f"{THEME}/background.png")
-        changed += 1
-    if not logo and os.path.exists(f"{THEME}/boot.png"):
-        os.unlink(f"{THEME}/boot.png")
-        changed += 1
+    # What an earlier run left that this one does not write: the other image
+    # format, the old boot.png.
+    for name in os.listdir(THEME):
+        if name not in files and name != "theme.txt":
+            os.unlink(f"{THEME}/{name}")
+            changed += 1
     # theme.txt last: it is what names every other file.
-    changed += write_atomic(f"{THEME}/theme.txt", theme_txt(c, fonts, bool(image)).encode())
+    changed += write_atomic(f"{THEME}/theme.txt", theme_txt(c, fonts, background).encode())
     fsync_dir(THEME)
+    changed_modules, have_modules = sync_modules()
+    changed += changed_modules
     with open(f"{SHARE}/custom.cfg", "rb") as f:
         changed += write_atomic(CUSTOM, f.read())
     fsync_dir(BOOT)
 
-    what = f"{image[0]}x{image[1]} wallpaper" if image else "plain background"
-    print(f"grub-theme: {changed} file(s) updated in /boot ({what}, palette {c[0]} {c[5]} {c[7]})")
+    if jpeg:
+        what = f"{jpeg[1]}x{jpeg[2]} JPEG wallpaper"
+    elif image:
+        what = f"{image[0]}x{image[1]} wallpaper, re-encoded (no grub.jpg)"
+    else:
+        what = "plain background"
+    print(f"grub-theme: {changed} file(s) updated in /boot ({what}, "
+          f"{'with' if have_modules else 'without'} GRUB modules, palette {c[0]} {c[5]} {c[7]})")
     return 0
 
 
@@ -433,6 +502,7 @@ def off():
         except OSError:
             pass
         removed = True
+    removed = bool(remove_modules()) or removed
     fsync_dir(BOOT)
     print("grub-theme: removed, GRUB is back to its plain menu" if removed
           else "grub-theme: was not installed")
@@ -443,11 +513,14 @@ def status():
     print(f"installed:   {'yes' if os.path.exists(CUSTOM) else 'no'} ({CUSTOM})")
     print(f"auto update: {'on' if os.path.exists(CUSTOM) else 'off'} (grub-theme.path, after each wal run)")
     print(f"/boot:       {'read-write' if boot_writable() else 'read-only or missing'}")
-    for path in (COLORS,) + IMAGES:
+    for path in (COLORS, JPEG) + PPMS:
         print(f"source:      {path} {'present' if os.path.exists(path) else 'missing'}")
     if os.path.isdir(THEME):
         size = sum(os.path.getsize(f"{THEME}/{n}") for n in os.listdir(THEME))
         print(f"theme:       {THEME}, {len(os.listdir(THEME))} files, {size // 1024} KiB")
+    present = [n for n in module_names() if os.path.exists(f"{MODULES_DST}/{n}")]
+    print(f"modules:     {len(present)} of {len(module_names())} in {MODULES_DST} "
+          f"(GRUB {payload_version()})")
     return 0
 
 

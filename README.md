@@ -277,10 +277,13 @@ over i915, the panel's full modeset (~1.1 s) landed in its way wherever it ran. 
 `build_files/30-services.sh` masks its units and `60-splash.conf` leaves it out of the initramfs. The
 package stays installed (taking it out of the dnf transaction can shift system UIDs). i915 stays in the
 initramfs (`dracut.conf.d/63-i915.conf`) and udev loads it there; nothing waits for its modeset.
-Instead of the splash, GRUB shows our logo (`system_files/usr/share/plymouth/themes/spinner/watermark.png`,
-centred on black) once the menu closes, and the kernel leaves it on screen until i915 takes the display
-over. It is part of the GRUB theme, so it needs `ujust grub-theme` (run it again after the upgrade that
-brings it).
+Instead of the splash, GRUB shows the greeter's wallpaper (`/var/lib/greetd-pywal/grub.jpg`, a JPEG the
+dotfiles' wal hook writes, copied to `/boot` as it is) with no menu in front of it, and the kernel leaves it
+on screen until i915 takes the display over. `background_image` needs GRUB modules that Fedora's signed
+`grubx64.efi` does not carry: `build_files/46-grub-modules.sh` takes five of them out of the package of the
+exact GRUB this image installs, and `grub-theme` copies them to `/boot/grub2/x86_64-efi` while that is still
+the GRUB on the ESP. It is part of the GRUB theme, so it needs `ujust grub-theme` (run it again after the
+upgrade that brings it).
 `50-initramfs.sh` still regenerates the initramfs and fails the build if anything the base's initramfs
 had is missing, apart from a listed few.
 

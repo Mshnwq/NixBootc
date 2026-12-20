@@ -146,18 +146,23 @@ wallpaper, like the greeter. Not tested in a VM, at the user's request; untested
 
 | Piece | Where |
 |---|---|
-| Inputs, written by the user's wal hook | `/var/lib/greetd-pywal/{colors,grub.ppm,wall.ppm}`; `grub.ppm` (1920x1080) comes from `programs/greetd.nix` in the dotfiles |
-| Root script: validates, encodes the PNGs, writes `theme.txt` | `/usr/libexec/mshnwq-os/grub-theme apply / off / status` |
-| GRUB side, the only switch | `/boot/grub2/custom.cfg`: 2 s menu on every boot, theme only if every file loads |
+| Inputs, written by the user's wal hook | `/var/lib/greetd-pywal/{colors,grub.jpg,wall.ppm}`; `grub.jpg` (1920x1080, baseline 4:2:0) comes from `programs/greetd.nix` in the dotfiles. A `grub.ppm` from before is used when there is no `grub.jpg`. |
+| Root script: validates, copies the JPEG as it is (a PPM is re-encoded as a PNG), writes `theme.txt` and the box images | `/usr/libexec/mshnwq-os/grub-theme apply / off / status` |
+| GRUB side, the only switch | `/boot/grub2/custom.cfg`: no menu (`timeout_style=hidden`, `timeout=0`), the wallpaper as `background_image`, the theme for when the menu is shown (Esc) |
 | Theme files | `/boot/grub2/themes/nixbootc/` |
+| GRUB modules for `background_image` (`gfxterm_background` and four it loads) | taken from `grub2-efi-x64-modules` at the exact version of the GRUB in the image by `build_files/46-grub-modules.sh`, into `/usr/share/mshnwq-os/grub/modules`; `grub-theme` copies them to `/boot/grub2/x86_64-efi` only while `GRUB_VERSION` is the GRUB bootupd installs, and `bootloader-update.service` runs it again after each update |
 | Fonts | JetBrains Mono as `.pf2`, made in the `grub-fonts-build` stage (`build-grub-fonts.sh`) |
 | Automatic updates | `grub-theme.path` watches `/var/lib/greetd-pywal`; does nothing until `ujust grub-theme` has run once |
 | Commands | `ujust grub-theme`, `ujust grub-theme off`, `ujust grub-theme status` |
 
 - `/boot` must be read-write. It is on the laptop (its `/etc/fstab`), not on a fresh bootc install.
 - `bootc upgrade` and rollback never touch `/boot/grub2`: `ujust grub-theme off` is the undo.
-- Recovery if the menu breaks: `c` at the menu, or a USB stick, then delete `/boot/grub2/custom.cfg`.
-- The hidden-menu timer (`b3a3954`) was reverted in `6948a63`: the menu shows on every boot.
+- Recovery if GRUB or the image will not boot: the menu is hidden, and tapping Esc at start shows it (the
+  hidden style looks at the keyboard once; confirmed on the laptop 2026-12-20, where Shift is not seen by
+  the firmware). Otherwise a USB stick: delete `/boot/grub2/custom.cfg`, and GRUB shows its own 3 s menu.
+  Nothing rolls back by itself: there is no boot counter (greenboot) in the image.
+- The earlier 2 s menu (`timeout=2`) became no menu on 2026-12-20: GRUB's own work is ~1 s, the menu was
+  most of the loader time.
 
 **To check in a VM (next session):** after Enter on an entry, a black box appears in the middle of the
 screen, slightly bigger than the menu, until the kernel takes over. Likely cause, not confirmed: GRUB
