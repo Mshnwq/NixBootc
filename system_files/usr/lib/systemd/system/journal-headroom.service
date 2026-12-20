@@ -1,0 +1,19 @@
+# Keeps the journal below its cap (journald.conf.d/size.conf, SystemMaxUse=100M)
+# when the system shuts down, so the next boot's journal flush has room. With
+# under 1 MB free, journald rotated and deleted files during the flush, and
+# systemd-journal-flush took ~1 s instead of ~50 ms (laptop, 2026-12-20: 1048
+# ms with 900K free; 27 ms after `journalctl --vacuum-size=80M`). Nothing runs
+# at boot; the vacuum is its stop command.
+[Unit]
+Description=Leave journal headroom for the next boot
+RequiresMountsFor=/var/log/journal
+# Stopped before journald.
+After=systemd-journald.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStop=/usr/bin/journalctl --vacuum-size=80M
+
+[Install]
+WantedBy=multi-user.target
