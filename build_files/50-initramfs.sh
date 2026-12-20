@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Rebuild the initramfs, so the boot splash starts before the root is mounted.
+# Rebuild the initramfs with our dracut settings (no splash, a slimmer module set).
 #
-# Runs last: it copies in firmware, modprobe.d and the plymouth theme, so every
+# Runs last: it copies in firmware and modprobe.d, so every
 # stage that adds or removes those has to be done. The settings are the base's
 # own (/usr/lib/dracut/dracut.conf.d) plus our 60-splash.conf.
 set -xeuo pipefail
@@ -84,22 +84,24 @@ done <<<"$accounts_before"
 expected_gone=(nvmf nfs lunmask lvm mdraid nvdimm walinuxagent
                clevis-pin-tang network network-manager kernel-network-modules qemu-net
                fips fips-crypto-policies i18n hwdb
-               net-lib dbus dbus-broker openssl)
+               net-lib dbus dbus-broker openssl
+               plymouth drm)
 while read -r m; do
   [[ $m =~ ^[a-z0-9-]+$ ]] || continue
   [[ " ${expected_gone[*]} " == *" $m "* ]] && continue
   grep -qxF -- "$m" <<<"$modules" || fail "dracut module '$m' was in the base initramfs and is gone"
 done <<<"$modules_before"
 
-for m in ostree bootc btrfs plymouth; do
+for m in ostree bootc btrfs; do
   grep -qxF "$m" <<<"$modules" || fail "dracut module '$m' is missing"
 done
-for f in usr/lib/udev/rules.d/64-btrfs.rules \
-         usr/share/plymouth/themes/spinner/watermark.png \
-         usr/share/plymouth/themes/bgrt/bgrt.plymouth; do
-  grep -qF "$f" <<<"$files" || fail "$f is missing"
+# No splash: plymouth and drm stay out (60-splash.conf).
+for m in plymouth drm; do
+  if grep -qxF "$m" <<<"$modules"; then
+    fail "dracut module '$m' is in the initramfs; 60-splash.conf leaves it out"
+  fi
 done
-grep -qE '/i915\.ko' <<<"$files" || fail "i915 is missing"
+grep -qF usr/lib/udev/rules.d/64-btrfs.rules <<<"$files" || fail "64-btrfs.rules is missing"
 # Keeps the disks known across the switch to the real root (62-udev-db-persist.conf).
 cmp /ctx/system_files/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules \
   "$unpacked/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules" ||
@@ -125,17 +127,6 @@ fi
 if grep -E '/(nouveau|nova_core|nova-core)\.ko' <<<"$files"; then
   fail "nouveau/nova got into the initramfs; it freezes suspend on this laptop"
 fi
-
-# The theme must be ours, not the fedora-logos one.
-cmp /ctx/system_files/usr/share/plymouth/themes/spinner/watermark.png \
-  "$unpacked/usr/share/plymouth/themes/spinner/watermark.png" ||
-  fail "the watermark in the initramfs is not the one in system_files"
-
-# plymouth must wait for i915 instead of starting on simpledrm, or the
-# simpledrm -> i915 handover stalls the boot (system_files/etc/plymouth/plymouthd.conf).
-cmp /ctx/system_files/etc/plymouth/plymouthd.conf \
-  "$unpacked/etc/plymouth/plymouthd.conf" ||
-  fail "plymouthd.conf in the initramfs is not the one in system_files"
 rm -rf "$unpacked"
 
 echo "initramfs: $(( before / 1048576 )) MiB -> $(( $(stat -c %s "$img") / 1048576 )) MiB"
