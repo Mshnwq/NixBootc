@@ -52,7 +52,21 @@ accounts_before="$(lsinitrd -f etc/group "$img" | cut -d: -f1; lsinitrd -f etc/p
 cp -a /etc/group /tmp/group.orig
 cp -a /etc/passwd /tmp/passwd.orig
 restore_accounts() { cp -a /tmp/group.orig /etc/group; cp -a /tmp/passwd.orig /etc/passwd; }
-trap restore_accounts EXIT
+
+# Early microcode for this laptop's CPU only. With --no-hostonly dracut puts all
+# 154 Intel microcode files (17 MB, uncompressed) in the early archive, and GRUB
+# reads all of it from disk on every boot. The i7-10510U is family 6, model
+# 0x8e (Kaby/Whiskey/Comet Lake U), stepping 0x0c; the four 06-8e-* steppings
+# are 0.5 MB. The other files are moved aside while dracut runs and put back,
+# so the image's microcode_ctl files stay complete. Another Intel CPU still
+# boots this image, without its early microcode update.
+ucode=/usr/lib/firmware/intel-ucode
+ucode_aside="$(mktemp -d /tmp/intel-ucode.XXXXXX)"
+restore_ucode() { find "$ucode_aside" -mindepth 1 -maxdepth 1 -exec mv -t "$ucode" {} +; }
+restore_all() { restore_accounts; restore_ucode; }
+trap restore_all EXIT
+find "$ucode" -mindepth 1 -maxdepth 1 ! -name '06-8e-*' -exec mv -t "$ucode_aside" {} +
+ls "$ucode"/06-8e-0c >/dev/null
 awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /tmp/group.orig /usr/lib/group >> /etc/group
 awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /tmp/passwd.orig /usr/lib/passwd >> /etc/passwd
 
@@ -60,8 +74,9 @@ awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /tmp/passwd.orig /usr/lib/p
 dracut --force --no-hostonly --reproducible --kver "$kver" "$img"
 chmod 0600 "$img"
 
-restore_accounts
+restore_all
 trap - EXIT
+rmdir "$ucode_aside"
 
 # Guard. A broken initramfs is an unbootable image, so fail here instead.
 # Unpacked once and read from disk: five lsinitrd calls each decompressed the
@@ -74,6 +89,19 @@ modules="$(cat "$unpacked/usr/lib/dracut/modules.txt")"
 files="$(cd "$unpacked" && find . -mindepth 1 | sed 's|^\./||')"
 accounts="$(cut -d: -f1 "$unpacked/etc/group"; cut -d: -f1 "$unpacked/etc/passwd")"
 fail() { echo "50-initramfs.sh: $*" >&2; exit 1; }
+
+# Early microcode: only this CPU's family/model (see above), and it is there.
+early="$(mktemp -d /tmp/initramfs-early.XXXXXX)"
+(cd "$early" && lsinitrd --unpackearly "$img" >/dev/null)
+ucode_bin="$early/kernel/x86/microcode/GenuineIntel.bin"
+[[ -s $ucode_bin ]] || fail "the early microcode is missing"
+(( $(stat -c %s "$ucode_bin") <= 1048576 )) ||
+  fail "the early microcode is $(stat -c %s "$ucode_bin") bytes: all Intel CPUs' got in again"
+python3 -I -c 'import sys; sys.exit(open(sys.argv[2], "rb").read() not in open(sys.argv[1], "rb").read())' \
+  "$ucode_bin" "$ucode/06-8e-0c" || fail "the early microcode lacks this CPU's (06-8e-0c)"
+rm -rf "$early"
+(( $(find "$ucode" -mindepth 1 -maxdepth 1 | wc -l) > 100 )) ||
+  fail "intel-ucode lost its files: they were not put back after dracut"
 [[ -n $modules && -n $files && -n $accounts ]] || fail "could not read the unpacked initramfs"
 
 if ! cmp -s /etc/group /tmp/group.orig || ! cmp -s /etc/passwd /tmp/passwd.orig; then
