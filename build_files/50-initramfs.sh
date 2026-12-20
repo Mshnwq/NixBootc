@@ -15,6 +15,24 @@ fi
 kver="$(basename "${kernels[0]}")"
 img="/usr/lib/modules/${kver}/initramfs.img"
 
+# i915 stored uncompressed. The kernel decompresses .ko.xz modules itself
+# (/sys/module/compression: xz), single-threaded, inside the load the boot
+# waits for: ~0.15 s of CPU for i915 (12.6 MB unpacked; timed with xe, the
+# same size, on the laptop, 2026-12-20). Unpacked here, before dracut copies
+# it. The base image hard-links identical files (ostree), and `xz -d` refuses
+# a file with more than one link, so write a new file and drop this link.
+i915_ko="$(modinfo -k "$kver" -n i915)"
+if [[ $i915_ko == *.ko.xz ]]; then
+  xz -dc "$i915_ko" > "${i915_ko%.xz}"
+  chmod 0644 "${i915_ko%.xz}"
+  rm -f "$i915_ko"
+  depmod -a "$kver"
+fi
+if [[ "$(modinfo -k "$kver" -n i915)" != *.ko ]]; then
+  echo "50-initramfs.sh: i915 is still compressed: $(modinfo -k "$kver" -n i915)" >&2
+  exit 1
+fi
+
 before=$(stat -c %s "$img")
 modules_before="$(lsinitrd --mod "$img")"
 accounts_before="$(lsinitrd -f etc/group "$img" | cut -d: -f1; lsinitrd -f etc/passwd "$img" | cut -d: -f1)"
@@ -99,7 +117,7 @@ for f in usr/lib/udev/rules.d/64-btrfs.rules \
          usr/share/plymouth/themes/bgrt/bgrt.plymouth; do
   grep -qF "$f" <<<"$files" || fail "$f is missing"
 done
-grep -qE '/i915\.ko' <<<"$files" || fail "i915 is missing"
+grep -qE '/i915\.ko$' <<<"$files" || fail "i915 is missing, or compressed again"
 # Keeps the disks known across the switch to the real root (62-udev-db-persist.conf).
 cmp /ctx/system_files/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules \
   "$unpacked/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules" ||
