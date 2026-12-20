@@ -73,12 +73,20 @@ restore_ucode() { find "$ucode_aside" -mindepth 1 -maxdepth 1 -exec mv -t "$ucod
 i915_fw=/usr/lib/firmware/i915
 i915_aside="$(mktemp -d /tmp/i915-fw.XXXXXX)"
 restore_i915_fw() { find "$i915_aside" -mindepth 1 -maxdepth 1 -exec mv -t "$i915_fw" {} +; }
-restore_all() { restore_accounts; restore_ucode; restore_i915_fw; }
+
+# And OpenSSL's FIPS provider. The crypt module installs it with the default
+# and legacy providers for dm-crypt, but it is only used when booting with
+# fips=1, which this image does not: 4.8 MB that GRUB read on every boot.
+fips_so=/usr/lib64/ossl-modules/fips.so
+fips_aside="$(mktemp -d /tmp/fips.XXXXXX)"
+restore_fips() { find "$fips_aside" -mindepth 1 -maxdepth 1 -exec mv -t "${fips_so%/*}" {} +; }
+restore_all() { restore_accounts; restore_ucode; restore_i915_fw; restore_fips; }
 trap restore_all EXIT
 find "$ucode" -mindepth 1 -maxdepth 1 ! -name '06-8e-*' -exec mv -t "$ucode_aside" {} +
 ls "$ucode"/06-8e-0c >/dev/null
 find "$i915_fw" -mindepth 1 -maxdepth 1 ! -name 'kbl_*' -exec mv -t "$i915_aside" {} +
 ls "$i915_fw"/kbl_dmc_ver1_04.bin* >/dev/null
+mv -t "$fips_aside" "$fips_so"
 awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /tmp/group.orig /usr/lib/group >> /etc/group
 awk -F: 'NR == FNR { seen[$1] = 1; next } !seen[$1]' /tmp/passwd.orig /usr/lib/passwd >> /etc/passwd
 
@@ -88,7 +96,8 @@ chmod 0600 "$img"
 
 restore_all
 trap - EXIT
-rmdir "$ucode_aside" "$i915_aside"
+rmdir "$ucode_aside" "$i915_aside" "$fips_aside"
+[[ -f $fips_so ]] || { echo "50-initramfs.sh: $fips_so was not put back" >&2; exit 1; }
 
 # Guard. A broken initramfs is an unbootable image, so fail here instead.
 # Unpacked once and read from disk: five lsinitrd calls each decompressed the
@@ -128,8 +137,9 @@ fi
 # Every group and user the base's initramfs had must still be there, except
 # the NFS client's, which went with the nfs module (61-slim.conf). That module
 # was also what put `nobody` in; systemd synthesizes it anyway. `dbus` went
-# with the dbus module, which only network-manager needed.
-expected_gone_accounts=(rpc rpcuser nfsnobody nobody dbus)
+# with the dbus module, which only network-manager needed. `tss` (user and
+# group) went with tpm2-tss, which owns the TPM device nodes for it.
+expected_gone_accounts=(rpc rpcuser nfsnobody nobody dbus tss)
 while read -r a; do
   [[ -n $a ]] || continue
   [[ " ${expected_gone_accounts[*]} " == *" $a "* ]] && continue
@@ -148,11 +158,17 @@ done <<<"$accounts_before"
 #         only network-manager pulled these in.
 #   openssl
 #         only fips pulled it in. dm-crypt still gets the OpenSSL providers it
-#         needs: the crypt module installs them itself.
+#         needs: the crypt module installs them itself (fips.so excepted, see
+#         above).
+#   tpm2-tss clevis clevis-pin-tpm2 clevis-pin-sss clevis-pin-null
+#   clevis-pin-file systemd-pcrextend
+#         TPM unlock and measurement, left out by 61-slim.conf.
 expected_gone=(nvmf nfs lunmask lvm mdraid nvdimm walinuxagent
                clevis-pin-tang network network-manager kernel-network-modules qemu-net
                fips fips-crypto-policies i18n hwdb
                net-lib dbus dbus-broker openssl
+               tpm2-tss clevis clevis-pin-tpm2 clevis-pin-sss clevis-pin-null
+               clevis-pin-file systemd-pcrextend
                plymouth drm)
 while read -r m; do
   [[ $m =~ ^[a-z0-9-]+$ ]] || continue
@@ -201,6 +217,15 @@ fi
 if grep -E '^usr/bin/NetworkManager$|^usr/lib/kbd/keymaps/|^usr/lib/udev/hwdb\.bin$' <<<"$files"; then
   fail "NetworkManager, keymaps or hwdb.bin is in the initramfs; 61-slim.conf leaves them out"
 fi
+# TPM unlock and the FIPS provider stay out (61-slim.conf, fips.so above);
+# crypt and systemd-cryptsetup stay in.
+if grep -E 'ossl-modules/fips\.so$|/libtss2-|/clevis-pin-tpm2$|/systemd-pcrextend$' <<<"$files"; then
+  fail "the TPM unlock stack or OpenSSL's FIPS provider is in the initramfs"
+fi
+for m in crypt systemd-cryptsetup; do
+  grep -qxF "$m" <<<"$modules" || fail "dracut module '$m' is missing"
+done
+
 # One of each group 61-slim.conf's second list drops; seeing one means that
 # list stopped matching.
 if grep -E '/(raid456|dm-thin-pool|mmc_core|sdhci|ufshcd-core|iTCO_wdt|nbd|libceph|mac80211|cxgb4|ums-realtek|fusb302|nls_cp1251|hid-nintendo|hid-roccat)\.ko' <<<"$files"; then

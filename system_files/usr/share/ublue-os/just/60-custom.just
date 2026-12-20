@@ -393,11 +393,20 @@ boot-skip-shim:
         esp="$(findmnt -no SOURCE /boot/efi)"
         disk="/dev/$(lsblk -no PKNAME "$esp")"
         part="$(cat "/sys/class/block/$(basename "$esp")/partition")"
-        # --create puts the new entry first in BootOrder.
         sudo efibootmgr --quiet --create --disk "$disk" --part "$part" \
             --label "Fedora (GRUB)" --loader '\EFI\fedora\grubx64.efi'
     fi
+    # First in BootOrder: --create does not always put it there (on the Acer
+    # it went third).
+    n="$(efibootmgr | grep -i 'EFI\\fedora\\grubx64.efi' | sed -n '1s/^Boot\([0-9A-Fa-f]\{4\}\).*/\1/p')"
+    order="$(efibootmgr | sed -n 's/^BootOrder: //p')"
+    rest="$(tr ',' '\n' <<<"$order" | grep -vix "$n" | paste -sd, -)"
+    sudo efibootmgr --quiet --bootorder "$n${rest:+,$rest}"
     efibootmgr
+    echo
+    echo "If the next boot still reports BootCurrent other than $n (efibootmgr), the"
+    echo "firmware keeps its own list: move \"Fedora (GRUB)\" to the top in the BIOS"
+    echo "boot priority menu (on the Acer it showed as an empty entry)."
 
 
 # Remove the direct GRUB entry of `ujust boot-skip-shim`; the shim entry
@@ -409,3 +418,16 @@ boot-via-shim:
         sudo efibootmgr --quiet --bootnum "$n" --delete-bootnum
     done
     efibootmgr
+
+
+# GRUB without TPM measurements: `rmmod tpm` first in the ESP's grub.cfg
+# (/usr/libexec/mshnwq-os/grub-no-tpm, which gives the trade-off). Kept after
+# bootupd updates. `ujust grub-no-tpm off` undoes it, `status` shows it.
+grub-no-tpm mode="on":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "{{ mode }}" in
+        status) sudo /usr/libexec/mshnwq-os/grub-no-tpm status ;;
+        on|off) sudo /usr/libexec/mshnwq-os/grub-no-tpm "{{ mode }}" ;;
+        *) echo "usage: ujust grub-no-tpm [on|off|status]" >&2; exit 2 ;;
+    esac
