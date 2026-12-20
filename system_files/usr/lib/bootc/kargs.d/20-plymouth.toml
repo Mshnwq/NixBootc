@@ -1,0 +1,4 @@
+# plymouth only draws the splash when `rhgb` (or `splash`) is on the kernel
+# command line. An install that came from Bazzite already has it; a fresh one
+# does not. Drop it with `e` at the GRUB menu to watch the boot messages.
+kargs = ["rhgb"]

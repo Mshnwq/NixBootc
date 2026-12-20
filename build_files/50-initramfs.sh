@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Rebuild the initramfs with our dracut settings (no splash, a slimmer module set).
+# Rebuild the initramfs, so the boot splash starts before the root is mounted.
 #
-# Runs last: it copies in firmware and modprobe.d, so every
+# Runs last: it copies in firmware, modprobe.d and the plymouth theme, so every
 # stage that adds or removes those has to be done. The settings are the base's
 # own (/usr/lib/dracut/dracut.conf.d) plus our 60-splash.conf.
 set -xeuo pipefail
@@ -17,12 +17,11 @@ img="/usr/lib/modules/${kver}/initramfs.img"
 
 # i915 stored uncompressed. The kernel decompresses .ko.xz modules itself
 # (/sys/module/compression: xz), single-threaded, inside the load the boot
-# waits for: ~0.3 s of CPU for i915's 1.9 MB .ko.xz (12.6 MB unpacked, timed
-# with xz on the laptop, 2026-12-20). Unpacked here, before dracut copies it.
-# The module signature is appended before compression, so it survives.
+# waits for: ~0.15 s of CPU for i915 (12.6 MB unpacked; timed with xe, the
+# same size, on the laptop, 2026-12-20). Unpacked here, before dracut copies
+# it. The base image hard-links identical files (ostree), and `xz -d` refuses
+# a file with more than one link, so write a new file and drop this link.
 i915_ko="$(modinfo -k "$kver" -n i915)"
-# The base image hard-links identical files (ostree), and `xz -d` refuses a
-# file with more than one link, so write a new file and drop this link.
 if [[ $i915_ko == *.ko.xz ]]; then
   xz -dc "$i915_ko" > "${i915_ko%.xz}"
   chmod 0644 "${i915_ko%.xz}"
@@ -33,6 +32,11 @@ if [[ "$(modinfo -k "$kver" -n i915)" != *.ko ]]; then
   echo "50-initramfs.sh: i915 is still compressed: $(modinfo -k "$kver" -n i915)" >&2
   exit 1
 fi
+# And without its ftrace record list: ftrace checked each of i915's 6895
+# records against all 24045 of its symbols at load, ~0.9 s of CPU. The module
+# ends up unsigned (it still loads: signatures are not enforced here, but
+# Secure Boot would refuse it). See build_files/elf-mcount.py.
+python3 -I /ctx/build_files/elf-mcount.py strip "$(modinfo -k "$kver" -n i915)"
 
 before=$(stat -c %s "$img")
 modules_before="$(lsinitrd --mod "$img")"
@@ -103,37 +107,24 @@ done <<<"$accounts_before"
 expected_gone=(nvmf nfs lunmask lvm mdraid nvdimm walinuxagent
                clevis-pin-tang network network-manager kernel-network-modules qemu-net
                fips fips-crypto-policies i18n hwdb
-               net-lib dbus dbus-broker openssl
-               plymouth drm)
+               net-lib dbus dbus-broker openssl)
 while read -r m; do
   [[ $m =~ ^[a-z0-9-]+$ ]] || continue
   [[ " ${expected_gone[*]} " == *" $m "* ]] && continue
   grep -qxF -- "$m" <<<"$modules" || fail "dracut module '$m' was in the base initramfs and is gone"
 done <<<"$modules_before"
 
-for m in ostree bootc btrfs; do
+for m in ostree bootc btrfs plymouth; do
   grep -qxF "$m" <<<"$modules" || fail "dracut module '$m' is missing"
 done
-# No splash: plymouth and drm stay out (60-splash.conf).
-for m in plymouth drm; do
-  if grep -qxF "$m" <<<"$modules"; then
-    fail "dracut module '$m' is in the initramfs; 60-splash.conf leaves it out"
-  fi
+for f in usr/lib/udev/rules.d/64-btrfs.rules \
+         usr/share/plymouth/themes/spinner/watermark.png \
+         usr/share/plymouth/themes/bgrt/bgrt.plymouth; do
+  grep -qF "$f" <<<"$files" || fail "$f is missing"
 done
-grep -qF usr/lib/udev/rules.d/64-btrfs.rules <<<"$files" || fail "64-btrfs.rules is missing"
-# i915 is loaded by i915-early.service, not udev (dracut module mshnwq-i915-early).
-# Without the unit the blacklist alone would leave the initrd with no i915; the
-# blacklist must not reach the real root, where udev still has to load i915.
 grep -qE '/i915\.ko$' <<<"$files" || fail "i915 is missing, or compressed again"
-grep -qE 'firmware/i915/kbl_dmc_ver1_04\.bin' <<<"$files" || fail "i915's DMC firmware is missing"
-cmp /ctx/system_files/usr/lib/dracut/modules.d/90mshnwq-i915-early/mshnwq-i915-initrd.conf \
-  "$unpacked/etc/modprobe.d/mshnwq-i915-initrd.conf" ||
-  fail "the i915 initrd blacklist is not in the initramfs"
-[[ -L "$unpacked/usr/lib/systemd/system/sysinit.target.wants/i915-early.service" &&
-   -f "$unpacked/usr/lib/systemd/system/i915-early.service" ]] ||
-  fail "i915-early.service is not in the initramfs or not wanted by sysinit.target"
-[[ ! -e /etc/modprobe.d/mshnwq-i915-initrd.conf && ! -e /usr/lib/modprobe.d/mshnwq-i915-initrd.conf ]] ||
-  fail "the i915 initrd blacklist is in the real root"
+python3 -I /ctx/build_files/elf-mcount.py check "$unpacked/$(grep -E '/i915\.ko$' <<<"$files")" ||
+  fail "i915 in the initramfs still has its ftrace records or its signature"
 # Keeps the disks known across the switch to the real root (62-udev-db-persist.conf).
 cmp /ctx/system_files/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules \
   "$unpacked/usr/lib/udev/rules.d/70-mshnwq-db-persist.rules" ||
@@ -159,6 +150,17 @@ fi
 if grep -E '/(nouveau|nova_core|nova-core)\.ko' <<<"$files"; then
   fail "nouveau/nova got into the initramfs; it freezes suspend on this laptop"
 fi
+
+# The theme must be ours, not the fedora-logos one.
+cmp /ctx/system_files/usr/share/plymouth/themes/spinner/watermark.png \
+  "$unpacked/usr/share/plymouth/themes/spinner/watermark.png" ||
+  fail "the watermark in the initramfs is not the one in system_files"
+
+# plymouth must wait for i915 instead of starting on simpledrm, or the
+# simpledrm -> i915 handover stalls the boot (system_files/etc/plymouth/plymouthd.conf).
+cmp /ctx/system_files/etc/plymouth/plymouthd.conf \
+  "$unpacked/etc/plymouth/plymouthd.conf" ||
+  fail "plymouthd.conf in the initramfs is not the one in system_files"
 rm -rf "$unpacked"
 
 echo "initramfs: $(( before / 1048576 )) MiB -> $(( $(stat -c %s "$img") / 1048576 )) MiB"
