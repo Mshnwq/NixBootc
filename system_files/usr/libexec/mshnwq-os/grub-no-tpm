@@ -1,0 +1,56 @@
+#!/usr/bin/bash
+# GRUB without TPM measurements.
+#
+# Fedora's GRUB has the firmware hash every command it runs and every file it
+# loads (kernel, initramfs) into the TPM; on this laptop that cost ~0.8 s of
+# the loader phase (2026-12-20: 2.12 s -> 1.06 s with this and the shim skip).
+# `rmmod tpm` as the first line of the ESP's grub.cfg, the first file GRUB
+# reads, turns that off for everything after it.
+#
+# Nothing sealed to GRUB's PCRs (8, 9) can be unsealed afterwards: LUKS TPM
+# unlock bound to them, BitLocker. The ESP's grub.cfg is bootupd's: an update
+# can rewrite it, so bootloader-update.service runs `reapply` after updating.
+#
+#   grub-no-tpm on        add the line (backup: grub.cfg.orig), remember it
+#   grub-no-tpm off       remove the line, forget it
+#   grub-no-tpm reapply   add it again if `on` was chosen and it is gone
+#   grub-no-tpm status
+set -euo pipefail
+
+cfg=/boot/efi/EFI/fedora/grub.cfg
+marker=/etc/mshnwq-os/grub-no-tpm
+line='rmmod tpm'
+
+has_line() { [[ "$(head -n1 "$cfg")" == "$line" ]]; }
+
+add_line() {
+  has_line && return 0
+  [[ -e $cfg.orig ]] || cp -p "$cfg" "$cfg.orig"
+  tmp="$(mktemp "$cfg.XXXXXX")"
+  { printf '%s\n' "$line"; cat "$cfg"; } >"$tmp"
+  chmod --reference="$cfg" "$tmp"
+  sync -f "$tmp"
+  mv -f "$tmp" "$cfg"
+}
+
+remove_line() {
+  has_line || return 0
+  tmp="$(mktemp "$cfg.XXXXXX")"
+  tail -n +2 "$cfg" >"$tmp"
+  chmod --reference="$cfg" "$tmp"
+  sync -f "$tmp"
+  mv -f "$tmp" "$cfg"
+}
+
+[[ -f $cfg ]] || { echo "grub-no-tpm: $cfg not found" >&2; exit 1; }
+
+mode="${1:-status}"
+case "$mode" in
+  on)      add_line; install -D -m 644 /dev/null "$marker" ;;
+  off)     remove_line; rm -f "$marker" ;;
+  reapply) [[ -e $marker ]] && add_line ;;
+  status)  ;;
+  *)       echo "usage: grub-no-tpm on|off|reapply|status" >&2; exit 2 ;;
+esac
+if has_line; then s="off (rmmod tpm first in $cfg)"; else s="on"; fi
+[[ $mode == reapply ]] || echo "GRUB TPM measurements: $s; chosen: $([[ -e $marker ]] && echo off || echo on)"
