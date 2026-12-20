@@ -286,3 +286,15 @@ for u in systemd-pcrphase-sysinit.service systemd-pcrphase.service \
   fi
   systemctl mask "$u"
 done
+
+# systemd-homed: no homed users here (homectl list: none; pam_systemd_home is
+# not in the authselect profile's PAM stack), but greetd waited for it through
+# systemd-user-sessions: homed started 0.06-0.23 s right before greetd on every
+# boot (laptop, 2026-12-20). Masked with its activation and first-boot units.
+for u in systemd-homed.service systemd-homed-activate.service systemd-homed-firstboot.service; do
+  if [[ -z "$(systemctl list-unit-files --no-legend "$u" 2>/dev/null)" ]]; then
+    echo "skip: ${u} is not present on this base"
+    continue
+  fi
+  systemctl mask "$u"
+done
