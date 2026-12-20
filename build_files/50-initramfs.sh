@@ -137,8 +137,9 @@ fi
 # Every group and user the base's initramfs had must still be there, except
 # the NFS client's, which went with the nfs module (61-slim.conf). That module
 # was also what put `nobody` in; systemd synthesizes it anyway. `dbus` went
-# with the dbus module, which only network-manager needed.
-expected_gone_accounts=(rpc rpcuser nfsnobody nobody dbus)
+# with the dbus module, which only network-manager needed. `tss` (user and
+# group) went with tpm2-tss, which owns the TPM device nodes for it.
+expected_gone_accounts=(rpc rpcuser nfsnobody nobody dbus tss)
 while read -r a; do
   [[ -n $a ]] || continue
   [[ " ${expected_gone_accounts[*]} " == *" $a "* ]] && continue
