@@ -69,8 +69,8 @@ install-nix: && nix-units-from-image
     /nix/determinate-nix-installer.sh install ostree \
       --no-confirm --persistence=/var/lib/nix \
       --extra-conf "trusted-users = root @wheel" \
-      --extra-conf "extra-substituters = https://devenv.cachix.org https://hyprland.cachix.org https://yazi.cachix.org https://nix-community.cachix.org" \
-      --extra-conf "extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw= hyprland.cachix.org-1:a7pgxzMz7+chwVL3/pzj6jIBMioiJM7ypFP8PwtkuGc= yazi.cachix.org-1:Dcdz63NZKfvUCbDGngQDAZq6kOroIrFoyO064uvLh8k= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs=" \
+      --extra-conf "extra-substituters = https://devenv.cachix.org https://hyprland.cachix.org https://yazi.cachix.org https://nix-community.cachix.org https://mshnwq.cachix.org" \
+      --extra-conf "extra-trusted-public-keys = devenv.cachix.org-1:w1cLUi8dv3hnoSPGAuibQv+f9TZLr6cv/Hm9XgU50cw= hyprland.cachix.org-1:a7pgxzMz7+chwVL3/pzj6jIBMioiJM7ypFP8PwtkuGc= yazi.cachix.org-1:Dcdz63NZKfvUCbDGngQDAZq6kOroIrFoyO064uvLh8k= nix-community.cachix.org-1:mB9FSh9qf2dCimDSUo8Zy7bkq5CX+/rkCWyvRCYg3Fs= mshnwq.cachix.org-1:+7Aj6+Qohs0uH/I+Y+5YSZXqYLdEqHceWuRuvNPTNHM=" \
       --extra-conf "use-xdg-base-directories = true"
     # https://github.com/NixOS/nix/issues/1079
     # nix-community.cachix.org is what actually serves sops-install-secrets:
