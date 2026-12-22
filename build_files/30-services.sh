@@ -240,7 +240,6 @@ systemctl enable bootloader-update.timer
 # finished (laptop, 2026-12-19: 0.56 s from systemd starting in the real root
 # to "Loaded units"). A symlink to /dev/null in /etc/systemd/system-generators
 # masks one, as for units.
-#   zram-generator             no zram-generator.conf, so it makes no swap
 #   nfsroot, nfs-server,       no NFS root, no exports, no NFS client mounts
 #   rpc-pipefs                 (nfs-client.target is disabled above)
 #   kdump-dep-generator.sh     kdump.service is not enabled
@@ -250,10 +249,12 @@ systemctl enable bootloader-update.timer
 #   systemd-factory-reset      factory reset is not used
 #   systemd-bless-boot         boot counting for systemd-boot; this is GRUB
 # Kept: cryptsetup (an install on an encrypted disk needs /etc/crypttab),
-# hibernate-resume (hibernation), podman-system (system quadlets), and the rest.
+# hibernate-resume (hibernation), podman-system (system quadlets),
+# zram-generator (makes the zram swap from /usr/lib/systemd/zram-generator.conf),
+# and the rest.
 # Turning one back on is removing its symlink.
 mkdir -p /etc/systemd/system-generators
-for g in zram-generator nfsroot-generator nfs-server-generator rpc-pipefs-generator \
+for g in nfsroot-generator nfs-server-generator rpc-pipefs-generator \
          kdump-dep-generator.sh systemd-clonesetup-generator \
          systemd-integritysetup-generator systemd-veritysetup-generator \
          systemd-factory-reset-generator systemd-bless-boot-generator; do
