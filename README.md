@@ -49,9 +49,8 @@ Most desktop setups mix everything into one mutable filesystem and hope it stays
 | --- | --- | --- | --- |
 | **bootc image** (this repo) | kernel, drivers, greeter, boot path, system tunables | no: atomic, versioned, signed | `bootc upgrade` + reboot |
 | **Nix / home-manager** | Hyprland, CLI tooling, dotfiles, user packages | per user, declarative | `home-manager switch` |
-| **Flatpak** | GUI apps Nix doesn't have | sandboxed, per app | the dotfiles' `programs/flatpak.nix`, on `home-manager switch` |
 
-The rule of thumb: **if it needs root or a reboot, it lives in the image. Everything else lives in Nix or Flatpak.**
+The rule of thumb: **if it needs root or a reboot, it lives in the image. Everything else lives in Nix.**
 
 That's why Hyprland is *not* installed with `dnf` here. The image ships only the session entry (`Hyprland (NixGL)` → `start-hyprland`) and the audio and portal plumbing Nix packages expect. The compositor itself comes from [the dotfiles](https://github.com/Mshnwq/dotfiles) through home-manager, so it can be upgraded or rolled back without touching the OS.
 
@@ -67,13 +66,13 @@ Layered by `build_files/10-packages.sh` and `15-desktop-base.sh`, with `tsflags=
 
 **Audio.** `pipewire`, `pipewire-pulseaudio`, `pipewire-alsa`, `alsa-plugins-pulseaudio`, `wireplumber`, and `pulseaudio-utils` for the `pactl` the volume keys use.
 
-**Portals.** `xdg-desktop-portal` with the GTK backend, so a Flatpak's file chooser has something to talk to without pulling in a Qt runtime.
+**Portals.** `xdg-desktop-portal` with the GTK backend, so a sandboxed app's file chooser has something to talk to without pulling in a Qt runtime.
 
 **Hardware.** `bluez` (installed, not enabled), `upower`, `thermald`, and `wpa_supplicant` as NetworkManager's Wi-Fi backend instead of `iwd`. `cpu-power.service` applies a cool policy at boot and after every resume (12 W sustained, EPP `balance_power`); `ujust boost` lifts it, `ujust cooler` goes colder, `ujust cpu-status` shows the limits and throttle counters.
 
 **Networking.** `tailscale`, with `tailscaled` enabled and the tunnel MTU clamped to 1200 ([why](#the-tailnet-mtu-clamp)); `nmap-ncat`.
 
-**Tooling the base omits.** `just` (the `ujust` recipes), `flatpak` (the dotfiles' Flatpak module calls `/usr/bin/flatpak`), `git-core` (the install recipes clone before Nix exists), `chrony`, `stow`, `zsh`, `wl-clipboard`, and rootless `podman`, verified working for distrobox from Nix.
+**Tooling the base omits.** `just` (the `ujust` recipes), `dconf` (where GTK settings live), `git-core` (the install recipes clone before Nix exists), `chrony`, `stow`, `zsh`, `wl-clipboard`, and rootless `podman`, verified working for distrobox from Nix.
 
 **Fonts.** Three: `jetbrains-mono-fonts` (every terminal, bar and launcher in the dotfiles uses it, and on first boot there's no Nix profile yet), `google-noto-color-emoji-fonts`, `liberation-sans-fonts`.
 
@@ -201,10 +200,6 @@ Determinate Nix in **ostree mode**, state under `/var/lib/nix`, `trusted-users =
 
 - **The daemon's units come from the image.** The installer links `nix-daemon.{service,socket}` into `/nix`, which isn't mounted when systemd first reads units, and makes up for it with a full `daemon-reload` at every boot. The image ships both units in `/usr/lib/systemd/system` instead, and `install-nix` finishes with `ujust nix-units-from-image`, which removes the installer's links. A machine that installed Nix earlier needs that recipe run once.
 - **The cache list doesn't re-apply itself.** The installer writes it once, into `/etc/nix/nix.custom.conf`. Adding a cache to the recipe later changes nothing on an installed machine: edit that file, restart `nix-daemon`, and keep it in step with the recipe and the dotfiles' `flake.nix` `nixConfig`.
-
-### Flatpak
-
-The declared Flatpak set lives in the dotfiles' home-manager module `programs/flatpak.nix`, not in the image: every `home-manager switch` adds `flathub`, drops the `fedora` remotes, installs what's listed and removes what a previous switch installed and the list no longer names. `flatpak` itself stays in the image, because the module calls `/usr/bin/flatpak` and system installs need the runtime that made them.
 
 ---
 

@@ -37,7 +37,7 @@ dnf_install xorg-x11-server-Xwayland
 # KNOWN TRADE-OFF: xdg-desktop-portal-hyprland implements ScreenCast,
 # Screenshot and GlobalShortcuts but NOT FileChooser. File dialogs therefore
 # depend on a portal backend coming from Nix/home-manager. If file pickers
-# break in Flatpak apps, this is why -- either add a backend on the Nix side
+# break in sandboxed apps, this is why -- either add a backend on the Nix side
 # or restore xdg-desktop-portal-gtk here.
 dnf_install xdg-desktop-portal
 

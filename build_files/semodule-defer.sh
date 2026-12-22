@@ -6,7 +6,7 @@
 # <module>` (a full policy rebuild, ~5s here) and then varrun-convert.sh,
 # which reads the rebuilt file_contexts and, if it finds /var/run entries,
 # installs an `extra_varrun` module with a second rebuild. waydroid-, greetd-
-# and flatpak-selinux made five rebuilds in a row.
+# and (then) flatpak-selinux made five rebuilds in a row.
 #
 # While deferred, /usr/sbin/semodule is a stand-in that accepts exactly those
 # two calls and queues the module installs. semodule_defer_finish puts the

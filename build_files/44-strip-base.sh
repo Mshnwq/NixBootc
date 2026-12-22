@@ -159,7 +159,7 @@ dnf5 remove -y \
 #                          consumer of glycin-libs, so removing the loaders
 #                          orphans the lib, and removing the lib takes
 #                          gdk-pixbuf2 -> gtk2 + gtk3 -> lxpolkit, librsvg2,
-#                          flatpak, xdg-desktop-portal(-gtk) and Xwayland
+#                          xdg-desktop-portal(-gtk) and Xwayland
 #                          with it. Measured: 18 packages / 98 MiB with
 #                          --no-autoremove, 119 packages / 419 MiB without,
 #                          the latter reaching mesa-dri-drivers and llvm-libs.

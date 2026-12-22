@@ -36,12 +36,12 @@ trap 'mv -f /tmp/semodule-defer/semodule.real /usr/sbin/semodule 2>/dev/null || 
 #
 # TODO: pavucontrol and blueman are archived below. They were the reason the
 # GTK stack was in this image, and together they were ~62 MB installed.
-# Replace with Flatpak/Nix equivalents, or a CLI (pactl/bluetoothctl), or
+# Replace with Nix equivalents, or a CLI (pactl/bluetoothctl), or
 # uncomment to restore.
 #
 # CORRECTION, and the reason this comment is not just deleted: it used to say
 # xdg-desktop-portal-gtk went with them. It did, and then it came back -- it is
-# installed further down in this file, because a Flatpak FileChooser has nothing
+# installed further down in this file, because a sandboxed app's FileChooser has nothing
 # to talk to without a portal backend and 143 KiB is cheaper than a broken file
 # dialog. The claim survived here long enough to be read as current.
 #
@@ -122,7 +122,7 @@ dnf_install pulseaudio-utils
 # surviving the rebase. 2 MiB.
 dnf_install bluez
 
-# Flatpak file dialogs. Without a portal backend a Flatpak's FileChooser has
+# File dialogs of sandboxed apps (NixPak). Without a portal backend FileChooser has
 # nothing to talk to; xdg-desktop-portal is present but backendless. This was
 # on the pre-deploy checklist and is 143 KiB. GTK rather than Qt because the
 # Qt backend would drag in a Qt runtime this image deliberately dropped.
@@ -137,12 +137,12 @@ dnf_install upower
 # The Qt/KDE applications that used to live here are gone -- qt5ct, kvantum,
 # kvantum-data, kvantum-qt5, kde-partitionmanager, keepassxc and gwenview.
 # Measured: 560 MB installed across 178 packages, ~252 MB of the compressed
-# layer. They are installed as Flatpaks or from Nix instead, which keeps them
+# layer. They are installed from Nix instead, which keeps them
 # out of /usr and out of every image upgrade.
 #
 # lxpolkit stays: it is GTK, not Qt, and it is the authentication agent the
 # session actually uses -- 15-desktop-base.sh installs polkit for it.
-# filezilla has been removed and is managed as a Flatpak/Nix package like the
+# filezilla has been removed and is managed as a Nix package like the
 # Qt apps above.
 dnf_install lxpolkit
 
@@ -263,7 +263,7 @@ dnf_install google-noto-color-emoji-fonts
 
 # No Qt runtime is installed any more. It existed only for the Qt/KDE apps
 # removed above; with those gone, qt6-qtdeclarative/qtwayland/qtsvg have
-# nothing to serve. Qt apps from Flatpak or Nix bring their own Qt.
+# nothing to serve. Qt apps from Nix bring their own Qt.
 #
 # If a Qt application is ever added back to the image, qt6-qtwayland must be
 # listed explicitly alongside it: nothing *links* it -- it is a runtime
@@ -303,8 +303,8 @@ dnf_install wpa_supplicant
 #
 #   sudo tailscale up
 #
-# KTailctl is the GUI and is not in the image. It is a (currently commented
-# out) entry in the dotfiles' programs/flatpak.nix `flatpak.apps`.
+# KTailctl is the GUI and is not in the image. The dotfiles install it from Nix
+# (programs/ktailctl.nix).
 dnf_install tailscale
 
 # --- things the ublue base used to provide -------------------------------
@@ -315,14 +315,13 @@ dnf_install tailscale
 
 # ujust is reimplemented in system_files/usr/bin/ujust on top of plain `just`;
 # 25-ujust.sh aggregates the recipes.
-#
-# flatpak is kept although no recipe drives it any more (install-custom-flatpaks
-# and its lists are gone -- see the NOTE in 60-custom.just). It has to come from
-# the image rather than from Nix: the dotfiles module that replaced the recipe,
-# programs/flatpak.nix, resolves the binary with
-# `PATH="$PATH:/usr/bin" command -v flatpak`, and its --system installs under
-# /var/lib/flatpak are only runnable by the runtime that made them.
-dnf_install just flatpak
+dnf_install just
+
+# dconf: GSettings' storage (icon theme, dark mode, what xdg-desktop-portal-gtk
+# reads). Nothing requires it; it used to come in with flatpak, which was removed
+# on 2026-12-23 once every GUI app came from Nix, sandboxed with NixPak
+# (dotfiles: config/home-manager/.claude/FLATPAK.md).
+dnf_install dconf
 
 # git-core, not git: the `install-dotfiles` recipe runs `git clone`, and
 # fedora-bootc ships no git at all (ublue's bases did).

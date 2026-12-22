@@ -7,17 +7,6 @@ setup *ARGS:
     @/usr/libexec/mshnwq-os/first-setup.sh {{ARGS}}
 
 
-# NOTE: there is no `ujust install-custom-flatpaks`, and no
-# /etc/ublue-os/custom-flatpaks-*.list. The declared Flatpak set lives in the
-# dotfiles now, as the home-manager module programs/flatpak.nix: same job --
-# add flathub, drop the fedora remotes, reconcile against a list -- but on
-# every `home-manager switch` instead of on a step you had to remember after
-# an image update, and declared in the same place as every other package.
-#
-# `flatpak` is still in the image (10-packages.sh) because that module calls
-# /usr/bin/flatpak.
-
-
 set-static-ip IP_ADDRESS="" GATEWAY="" DNS="8.8.8.8,1.1.1.1":
     #!/usr/bin/env bash
     set -eu
