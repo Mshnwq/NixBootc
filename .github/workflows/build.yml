@@ -286,7 +286,11 @@ jobs:
           # waiting on round trips (shadow run 50407993555). It changes how
           # packages are fetched, not which ones: every RPM is still checked
           # against its repo's GPG key and checksum.
-          ci="keepcache=True\nsystem_cachedir=${RPM_CACHE_TARGET}\nmax_parallel_downloads=10"
+          # minrate/timeout: dnf's default gives up on a mirror only below
+          # 1000 B/s for 30s. One mirror sent rust at 73 KiB/s, and that one
+          # package held the job for 7m25s (run 51026840239). Below 100 KiB/s for
+          # 15s dnf now drops the connection and tries the next mirror.
+          ci="keepcache=True\nsystem_cachedir=${RPM_CACHE_TARGET}\nmax_parallel_downloads=10\nminrate=100k\ntimeout=15"
           if grep -q '^\[main\]' dnf-base.conf; then
             sed "/^\[main\]/a ${ci}" dnf-base.conf > dnf-ci.conf
           else
