@@ -1,0 +1,14 @@
+#!/bin/sh
+# For ldconfig.service (its drop-in 20-only-if-stale.conf): exit 0 if
+# /etc/ld.so.cache has to be rebuilt, 1 if it is the image's own.
+#
+# The unit runs on the first boot of every deployment, before sysinit.target,
+# and took 0.4-1.6 s there (laptop, 2026-12-22 and -24). ldconfig's output
+# depends only on the libraries in /usr and on ld.so.conf, and
+# 49-etc-caches.sh writes the cache at the end of the build. So with the image's
+# ld.so.conf and the image's cache there is nothing to do.
+for f in ld.so.cache ld.so.conf; do
+  [ -s "/usr/etc/$f" ] && cmp -s "/usr/etc/$f" "/etc/$f" || exit 0
+done
+diff -rq --no-dereference /usr/etc/ld.so.conf.d /etc/ld.so.conf.d >/dev/null 2>&1 || exit 0
+exit 1
