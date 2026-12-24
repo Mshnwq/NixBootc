@@ -426,34 +426,45 @@ jobs:
           SRC="localhost/${IMAGE_NAME}:${FIRST_TAG}"
           DST="localhost/${IMAGE_NAME}:rechunked"
 
-          # rpm-ostree's default of 64, plus one for each layer that
+          # --max-layers: rpm-ostree's default of 64, plus one for each layer that
           # build_files/60-layers.sh sets apart.
-          plan=(--max-layers 66)
-          mkdir -p layer-plan
-          if [[ -s layer-plan/index.json ]]; then
-            plan+=(--previous-build oci:/layer-plan)
-          else
-            echo "::notice::no layer plan from an earlier build; planning the layers afresh"
-          fi
+          rechunk() {
+            sudo podman run --rm --privileged --security-opt label=disable \
+              -v /var/lib/containers/storage:/var/lib/containers/storage \
+              -v "${PWD}/layer-plan:/layer-plan:ro" \
+              quay.io/fedora/fedora-bootc:45 \
+              rpm-ostree compose build-chunked-oci \
+                --bootc --format-version=2 --max-layers 66 "$@" \
+                --from "${SRC}" \
+                --output "containers-storage:${DST}"
+          }
 
-          sudo podman run --rm --privileged --security-opt label=disable \
-            -v /var/lib/containers/storage:/var/lib/containers/storage \
-            -v "${PWD}/layer-plan:/layer-plan:ro" \
-            quay.io/fedora/fedora-bootc:45 \
-            rpm-ostree compose build-chunked-oci \
-              --bootc --format-version=2 "${plan[@]}" \
-              --from "${SRC}" \
-              --output "containers-storage:${DST}"
+          # A plan that rpm-ostree cannot use must not stop the build: no new plan
+          # would be stored, and every later build would fail on the same one.
+          # Without it the image is rechunked all the same, or the job fails.
+          mkdir -p layer-plan
+          if [[ ! -s layer-plan/index.json ]]; then
+            echo "::notice::no layer plan from an earlier build; planning the layers afresh"
+            rechunk
+          elif ! rechunk --previous-build oci:/layer-plan; then
+            echo "::warning::rechunking with the previous layer plan failed; planning the layers afresh"
+            rechunk
+          fi
 
           # Cheap insurance against publishing something that will not boot.
           sudo podman run --rm "${DST}" bootc container lint
 
           # This build's plan, for the next one: an OCI layout holding only the
-          # manifest and the config.
+          # manifest and the config. The build does not depend on it, so an
+          # rpm-ostree that stops writing the annotations gets a warning.
           rm -rf layer-plan; mkdir -p layer-plan/blobs/sha256
           sudo skopeo inspect --raw "containers-storage:${DST}" > manifest.json
           sudo skopeo inspect --raw --config "containers-storage:${DST}" > config.json
-          jq -e '[.layers[1:][] | .annotations["ostree.components"]] | all' manifest.json >/dev/null
+          if jq -e '[.layers[1:][] | .annotations["ostree.components"]] | all' manifest.json >/dev/null; then
+            echo "plan=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::warning::the image lists no components per layer; not storing a layer plan"
+          fi
           m="$(sha256sum < manifest.json | cut -d' ' -f1)"
           mv config.json "layer-plan/blobs/sha256/$(sha256sum < config.json | cut -d' ' -f1)"
           echo '{"imageLayoutVersion":"1.0.0"}' > layer-plan/oci-layout
@@ -549,7 +560,7 @@ jobs:
 
       # Only after a successful push: the plan has to be the published image's.
       - name: Store layer plan
-        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && success()
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && steps.rechunk.outputs.plan == 'true' && success()
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: layer-plan
