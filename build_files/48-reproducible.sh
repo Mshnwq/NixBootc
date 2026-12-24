@@ -6,6 +6,12 @@
 # download it again on each `bootc upgrade`.
 set -xeuo pipefail
 
+# build.sh sets this for rpm and dnf. Packages' fc-cache scriptlets saw it too,
+# and fc-cache then skips every directory newer than it, so write the caches
+# once without it: that is the set of files the pinned run below must match.
+unset SOURCE_DATE_EPOCH
+HOME=/root fc-cache -s
+
 # fontconfig's caches record each font directory's mtime, i.e. when this build
 # ran. With the directory mtimes and SOURCE_DATE_EPOCH pinned, fc-cache writes
 # the same caches every time. (SOURCE_DATE_EPOCH alone makes fc-cache write
@@ -27,3 +33,20 @@ fi
 # Nothing on a deployed bootc system reads the image's copy, and bootc lint
 # flags it as a plain file in /var.
 rm -f /var/lib/dnf/repos/*/countme
+
+# dnf leaves its history database in WAL mode with the log not folded in, and a
+# WAL carries random salts, so the 2 MiB log differed on every build. Without the
+# log, the same transactions give the same file. dnf only reads it on a
+# deployed system (/usr is read-only) and does not need WAL mode for that.
+# -B: do not write bytecode caches into the image.
+python3 -I -B - <<'PY'
+import os, sqlite3
+db = "/usr/lib/sysimage/libdnf5/transaction_history.sqlite"
+con = sqlite3.connect(f"file:{db}?mode=rw", uri=True)
+mode = con.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+rows = con.execute("SELECT count(*) FROM trans").fetchone()[0]
+con.close()
+left = [s for s in ("-wal", "-shm") if os.path.exists(db + s)]
+if mode != "delete" or left or not rows:
+    raise SystemExit(f"48-reproducible.sh: {db}: mode {mode}, {rows} transactions, left over: {left}")
+PY

@@ -6,6 +6,10 @@
 # own (/usr/lib/dracut/dracut.conf.d) plus our 60-splash.conf.
 set -xeuo pipefail
 
+# Set by build.sh for rpm and dnf. dracut would stamp it into the image, which
+# then changed with every new base even if nothing in it had.
+unset SOURCE_DATE_EPOCH
+
 # Exactly one kernel, or it is not clear which one boots.
 mapfile -t kernels < <(find /usr/lib/modules -mindepth 2 -maxdepth 2 -name vmlinuz -printf '%h\n')
 if (( ${#kernels[@]} != 1 )); then
