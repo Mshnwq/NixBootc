@@ -30,7 +30,7 @@ component() {
 # every file that system_files/ installs elsewhere.
 mapfile -t files < <(cd /ctx/system_files && find . -path ./etc -prune -o -type f -printf '/%P\n' | sort)
 (( ${#files[@]} > 0 ))
-component mshnwq-config /etc "${files[@]}"
+component mshnwq-config /etc /usr/share/mshnwq-os/ca-trust-sources.sha256 "${files[@]}"
 
 # A new base image (its rpmdb copy, hwdb: 12 + 3 MiB) and, weekly at most, a new
 # greeter build (2 MiB).

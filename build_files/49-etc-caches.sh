@@ -23,6 +23,10 @@ fi
 [[ -s /etc/pki/ca-trust/extracted/java/cacerts ]]
 rm -rf "$tmp"
 
+# What that store was generated from. ca-trust-refresh compares it on the machine.
+/usr/libexec/mshnwq-os/ca-trust-refresh --sources /etc/pki > /usr/share/mshnwq-os/ca-trust-sources.sha256
+grep -qxE '[0-9a-f]{64}  -' /usr/share/mshnwq-os/ca-trust-sources.sha256
+
 # If the base drops or renames either unit, the drop-ins stop applying.
 for u in atomic-update-ca-trust.service ldconfig.service; do
   [[ -e /usr/lib/systemd/system/$u ]] || { echo "49-etc-caches.sh: no $u on this base" >&2; exit 1; }

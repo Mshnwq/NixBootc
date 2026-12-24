@@ -15,7 +15,7 @@
 # bug the base's unit exists for.
 #
 # Anything unexpected, or any local trust setting, runs update-ca-trust.
-set -u
+set -uo pipefail
 img=/usr/etc/pki
 etc=/etc/pki
 
@@ -32,10 +32,27 @@ links() {
     -regex '.*/[0-9a-f]{8}\.[0-9]+' "${@:2}"
 }
 
+# One checksum over every file update-ca-trust reads, under $1 and in /usr. Links
+# are followed: the legacy bundle is one. 49-etc-caches.sh stores it in the image.
+sources() {
+  for d in "$1/ca-trust/source" /usr/share/pki/ca-trust-source; do
+    ( cd "$d" && find -L . -type f -exec sha256sum {} + | LC_ALL=C sort ) || return 1
+  done | sha256sum
+}
+if [ "${1:-}" = --sources ]; then
+  sources "$2"
+  exit
+fi
+
 [ -s "$img/ca-trust/extracted/pem/tls-ca-bundle.pem" ] || full "no trust store in $img"
 for p in pki/ca-trust/source pki/ca-trust/ca-legacy.conf pkcs11; do
   same "/usr/etc/$p" "/etc/$p" || full "/etc/$p has local changes"
 done
+
+# An image built on this one can add a CA without running update-ca-trust; then
+# its trust store lacks that CA, and the copy would too.
+[ "$(sources "$img")" = "$(cat /usr/share/mshnwq-os/ca-trust-sources.sha256)" ] ||
+  full "the image's trust store was not generated from its own sources"
 
 # Reading all ~700 files of both copies takes ~0.6 s from a cold disk (VM), and
 # on most update boots /etc has not been touched. The java keystore tells:
