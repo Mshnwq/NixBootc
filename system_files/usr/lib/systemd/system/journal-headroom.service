@@ -4,6 +4,13 @@
 # systemd-journal-flush took ~1 s instead of ~50 ms (laptop, 2026-12-20: 1048
 # ms with 900K free; 27 ms after `journalctl --vacuum-size=80M`). Nothing runs
 # at boot; the vacuum is its stop command.
+#
+# --rotate starts a new, empty system.journal first. Otherwise the file that is
+# in use fills up during the flush on about one boot in five and is rotated
+# there: every flush over 0.3 s was one of those (0.50-0.78 s, 5 of 35 boots,
+# laptop, 2026-12-21 to -24; the others took 0.05-0.26 s), and the greeter
+# waits for it. Archived files shrink to what they hold, so rotating at every
+# shutdown costs little of the 80M.
 [Unit]
 Description=Leave journal headroom for the next boot
 RequiresMountsFor=/var/log/journal
@@ -13,7 +20,7 @@ After=systemd-journald.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStop=/usr/bin/journalctl --vacuum-size=80M
+ExecStop=/usr/bin/journalctl --rotate --vacuum-size=80M
 
 [Install]
 WantedBy=multi-user.target
