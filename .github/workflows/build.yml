@@ -286,7 +286,11 @@ jobs:
           # waiting on round trips (shadow run 50407993555). It changes how
           # packages are fetched, not which ones: every RPM is still checked
           # against its repo's GPG key and checksum.
-          ci="keepcache=True\nsystem_cachedir=${RPM_CACHE_TARGET}\nmax_parallel_downloads=10"
+          # minrate/timeout: dnf's default gives up on a mirror only below
+          # 1000 B/s for 30s. One mirror sent rust at 73 KiB/s, and that one
+          # package held the job for 7m25s (run 51026840239). Below 100 KiB/s for
+          # 15s dnf now drops the connection and tries the next mirror.
+          ci="keepcache=True\nsystem_cachedir=${RPM_CACHE_TARGET}\nmax_parallel_downloads=10\nminrate=100k\ntimeout=15"
           if grep -q '^\[main\]' dnf-base.conf; then
             sed "/^\[main\]/a ${ci}" dnf-base.conf > dnf-ci.conf
           else
@@ -396,6 +400,23 @@ jobs:
       # NO SILENT FALLBACK: if any of this fails the job fails and nothing is
       # published, leaving the previous image live. Pushing the un-rechunked
       # image on error would look like success and quietly cost 385 MiB.
+      #
+      # THE LAYER PLAN: which package goes into which layer is worked out from
+      # sizes and change history, so one updated package could move others to a
+      # different layer, and a machine downloaded them again unchanged: ~150 of
+      # the 369 MiB of e4637a3, a kernel update. --previous-build keeps the last
+      # build's layout. rpm-ostree reads it from annotations in that build's
+      # manifest, which `podman push` drops, so the manifest is kept here from
+      # the local image store instead. Without it (first run, or the cache expired)
+      # the layers are planned afresh: one larger update, nothing wrong.
+      - name: Restore layer plan
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: layer-plan
+          key: layer-plan-${{ github.run_id }}
+          restore-keys: layer-plan-
+
       - name: Rechunk image
         id: rechunk
         if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
@@ -405,16 +426,52 @@ jobs:
           SRC="localhost/${IMAGE_NAME}:${FIRST_TAG}"
           DST="localhost/${IMAGE_NAME}:rechunked"
 
-          sudo podman run --rm --privileged --security-opt label=disable \
-            -v /var/lib/containers/storage:/var/lib/containers/storage \
-            quay.io/fedora/fedora-bootc:45 \
-            rpm-ostree compose build-chunked-oci \
-              --bootc --format-version=2 \
-              --from "${SRC}" \
-              --output "containers-storage:${DST}"
+          # --max-layers: rpm-ostree's default of 64, plus one for each layer that
+          # build_files/60-layers.sh sets apart.
+          rechunk() {
+            sudo podman run --rm --privileged --security-opt label=disable \
+              -v /var/lib/containers/storage:/var/lib/containers/storage \
+              -v "${PWD}/layer-plan:/layer-plan:ro" \
+              quay.io/fedora/fedora-bootc:45 \
+              rpm-ostree compose build-chunked-oci \
+                --bootc --format-version=2 --max-layers 66 "$@" \
+                --from "${SRC}" \
+                --output "containers-storage:${DST}"
+          }
+
+          # A plan that rpm-ostree cannot use must not stop the build: no new plan
+          # would be stored, and every later build would fail on the same one.
+          # Without it the image is rechunked all the same, or the job fails.
+          mkdir -p layer-plan
+          if [[ ! -s layer-plan/index.json ]]; then
+            echo "::notice::no layer plan from an earlier build; planning the layers afresh"
+            rechunk
+          elif ! rechunk --previous-build oci:/layer-plan; then
+            echo "::warning::rechunking with the previous layer plan failed; planning the layers afresh"
+            rechunk
+          fi
 
           # Cheap insurance against publishing something that will not boot.
           sudo podman run --rm "${DST}" bootc container lint
+
+          # This build's plan, for the next one: an OCI layout holding only the
+          # manifest and the config. The build does not depend on it, so an
+          # rpm-ostree that stops writing the annotations gets a warning.
+          rm -rf layer-plan; mkdir -p layer-plan/blobs/sha256
+          sudo skopeo inspect --raw "containers-storage:${DST}" > manifest.json
+          sudo skopeo inspect --raw --config "containers-storage:${DST}" > config.json
+          if jq -e '[.layers[1:][] | .annotations["ostree.components"]] | all' manifest.json >/dev/null; then
+            echo "plan=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::warning::the image lists no components per layer; not storing a layer plan"
+          fi
+          m="$(sha256sum < manifest.json | cut -d' ' -f1)"
+          mv config.json "layer-plan/blobs/sha256/$(sha256sum < config.json | cut -d' ' -f1)"
+          echo '{"imageLayoutVersion":"1.0.0"}' > layer-plan/oci-layout
+          jq -n --arg d "sha256:${m}" --argjson s "$(stat -c %s manifest.json)" \
+            '{schemaVersion: 2, manifests: [{mediaType: "application/vnd.oci.image.manifest.v1+json", digest: $d, size: $s}]}' \
+            > layer-plan/index.json
+          mv manifest.json "layer-plan/blobs/sha256/${m}"
 
           sudo podman images "localhost/${IMAGE_NAME}"
           df -h /   # keep an eye on the 40 GB floor in "Check build space"
@@ -500,6 +557,14 @@ jobs:
         with:
           path: blobinfo
           key: blobinfo-${{ github.run_id }}
+
+      # Only after a successful push: the plan has to be the published image's.
+      - name: Store layer plan
+        if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch && steps.rechunk.outputs.plan == 'true' && success()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: layer-plan
+          key: layer-plan-${{ github.run_id }}
 
       - name: Prune RPM cache
         id: rpm_prune

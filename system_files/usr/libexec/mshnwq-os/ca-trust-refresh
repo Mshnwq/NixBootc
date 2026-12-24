@@ -1,0 +1,91 @@
+#!/bin/bash
+# For atomic-update-ca-trust.service (its drop-in 20-from-image.conf): bring
+# /etc's generated trust store up to date on the first boot of a deployment.
+#
+# The base's unit runs update-ca-trust, which parses the whole trust store
+# seven times in a row: 2.4-2.6 s right before sysinit.target, so before the
+# greeter, on every update boot (laptop, 2026-12-22 and -24). The image already
+# ships the result for its own certificates in /usr/etc. Without local trust
+# settings that is the same output (checked at build time, 49-etc-caches.sh),
+# so it is copied from there, and only where /etc differs.
+#
+# It cannot simply be skipped: the java keystore holds timestamps, so once
+# update-ca-trust has run on a machine, /etc's copy counts as locally modified
+# and ostree's merge keeps it, stale, through every later update. That is the
+# bug the base's unit exists for.
+#
+# Anything unexpected, or any local trust setting, runs update-ca-trust.
+set -uo pipefail
+img=/usr/etc/pki
+etc=/etc/pki
+
+full() {
+  echo "$1: running update-ca-trust"
+  exec /usr/bin/update-ca-trust
+}
+
+same() { diff -rq --no-dereference "$1" "$2" >/dev/null 2>&1; }
+
+# The OpenSSL hash links, as update-ca-trust itself finds them.
+links() {
+  find "$1" -maxdepth 1 -type l -regextype posix-extended \
+    -regex '.*/[0-9a-f]{8}\.[0-9]+' "${@:2}"
+}
+
+# One checksum over every file update-ca-trust reads, under $1 and in /usr. Links
+# are followed: the legacy bundle is one. 49-etc-caches.sh stores it in the image.
+sources() {
+  for d in "$1/ca-trust/source" /usr/share/pki/ca-trust-source; do
+    ( cd "$d" && find -L . -type f -exec sha256sum {} + | LC_ALL=C sort ) || return 1
+  done | sha256sum
+}
+if [ "${1:-}" = --sources ]; then
+  sources "$2"
+  exit
+fi
+
+[ -s "$img/ca-trust/extracted/pem/tls-ca-bundle.pem" ] || full "no trust store in $img"
+for p in pki/ca-trust/source pki/ca-trust/ca-legacy.conf pkcs11; do
+  same "/usr/etc/$p" "/etc/$p" || full "/etc/$p has local changes"
+done
+
+# An image built on this one can add a CA without running update-ca-trust; then
+# its trust store lacks that CA, and the copy would too.
+[ "$(sources "$img")" = "$(cat /usr/share/mshnwq-os/ca-trust-sources.sha256)" ] ||
+  full "the image's trust store was not generated from its own sources"
+
+# Reading all ~700 files of both copies takes ~0.6 s from a cold disk (VM), and
+# on most update boots /etc has not been touched. The java keystore tells:
+# update-ca-trust writes the current time into it, so if it is still the image's,
+# nothing has regenerated the store since, and ostree's merge has kept every
+# file current. The two main bundles and the names of the hash links are checked
+# too, as they cost little.
+names() ( cd "$1" && shopt -s nullglob && echo [0-9a-f]*.[0-9]* )
+untouched() {
+  local f
+  for f in java/cacerts openssl/ca-bundle.trust.crt pem/tls-ca-bundle.pem; do
+    cmp -s "$img/ca-trust/extracted/$f" "$etc/ca-trust/extracted/$f" || return 1
+  done
+  [ "$(names "$img/tls/certs")" = "$(names "$etc/tls/certs")" ]
+}
+if untouched; then
+  echo "trust store is the image's"
+  exit 0
+fi
+
+if ! same "$img/ca-trust/extracted" "$etc/ca-trust/extracted"; then
+  new=$etc/ca-trust/.extracted.new
+  rm -rf "$new"
+  # On disk before it is swapped in, so a power cut cannot leave empty bundles.
+  { cp -a "$img/ca-trust/extracted" "$new" && sync -f "$new" &&
+    mv --exchange -T "$new" "$etc/ca-trust/extracted"; } || { rm -rf "$new"; full "copy failed"; }
+  rm -rf "$new"
+  echo "trust store taken from the image"
+fi
+
+if [ "$(links "$img/tls/certs" -printf '%f %l\n' | sort)" != \
+     "$(links "$etc/tls/certs" -printf '%f %l\n' | sort)" ]; then
+  links "$etc/tls/certs" -delete
+  links "$img/tls/certs" -exec cp -a -t "$etc/tls/certs" {} + || full "copying the hash links failed"
+  echo "certificate hash links taken from the image"
+fi

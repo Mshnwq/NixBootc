@@ -220,6 +220,15 @@ dnf_install nmap-ncat
 # an ENOSPC defect -- waydroid/waydroid#2422, still open -- where transfers
 # over roughly 1 MB fail and take the container down. Reported against Arch
 # kernels so far, not confirmed here.
+#
+# Its dependencies create the users unbound and dnsmasq, which get the next free
+# IDs in the order they are created. SOURCE_DATE_EPOCH (build.sh) makes dnf sort
+# the transaction by name, which swapped the two (974 <-> 975), and
+# /var/lib/unbound on an installed system keeps its old owner. So create them here
+# in the order every published image had; the packages' scriptlets then find
+# them. The lines are the packages' own sysusers.d files.
+systemd-sysusers --inline 'u unbound - "Unbound DNS resolver" /var/lib/unbound /sbin/nologin'
+systemd-sysusers --inline 'u dnsmasq - "Dnsmasq DHCP and DNS server" /var/lib/dnsmasq'
 dnf_install waydroid
 
 # For the greeter. greetd replaces SDDM on this variant; the terminal greeter
