@@ -28,3 +28,4 @@ disk_config/disk-vm.toml
 temp/
 
 .claude/
+.mcp.json

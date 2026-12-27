@@ -1,6 +1,7 @@
 # https://devenv.sh/basics/
 {
   pkgs,
+  lib,
   inputs,
   ...
 }:
@@ -106,7 +107,7 @@ in
     '';
   };
   scripts.build-os.exec = ''exec ${osBuild} "$@"'';
-  scripts.lint-os.exec = ''exec ${osLint}'';
+  scripts.lint-os.exec = "exec ${osLint}";
   scripts.preflight.exec = ''exec ${osPreflight} "$@"'';
   scripts.test-packages.exec = ''exec ${osTestPackages} "$@"'';
   scripts.build-vm.exec = ''exec ${osBuildVm} "$@"'';
@@ -174,6 +175,28 @@ in
       # is indistinguishable from a hang.
       verbose = true;
     };
+  };
+
+  cachix.pull = [ "mshnwq" ]; # the tools from devenv-init, built by its CI
+
+  # Writes .mcp.json and .claude/settings.json (read-only links, both ignored by git);
+  # your own settings go in .claude/settings.local.json. No tokens here.
+  claude.code = {
+    enable = true;
+    mcpServers.nixos = {
+      # Passes requests to one server for the Claudes of all repos. Options: -h
+      type = "stdio";
+      command =
+        lib.getExe
+          inputs.devenv-init.packages.${pkgs.stdenv.hostPlatform.system}.dev-mcp-nixos;
+    };
+    # devenv options and packages; hosted by devenv, because the local `devenv mcp` takes 3 GB
+    mcpServers.devenv = {
+      type = "http";
+      url = "https://mcp.devenv.sh";
+    };
+    # devenv's default: `prek run` after every edit of Claude's. The hooks above are opt-in.
+    hooks.git-hooks-run.enable = lib.mkForce false;
   };
 
   packages = with pkgs; [
