@@ -42,6 +42,11 @@ replace_unit_line() {
 # which graphical.target pulls in at boot.
 systemctl enable greetd
 
+# Checks the password for polkit prompts that come from Nix (the Quickshell bar).
+# Their polkit library does not know /usr/lib/polkit-1/polkit-agent-helper-1, only
+# this socket; Fedora ships it disabled. The helper itself starts per prompt.
+systemctl enable polkit-agent-helper.socket
+
 # Use wpa_supplicant, not iwd (backend selected in NetworkManager/conf.d).
 # Unmasked but not enabled: NetworkManager starts it through D-Bus
 # (fi.w1.wpa_supplicant1, SystemdService=wpa_supplicant.service) as soon as NM
