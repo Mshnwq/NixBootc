@@ -43,7 +43,7 @@ The OS is not installed and then patched by hand. It is **built** in CI, **signe
 
 ## The idea
 
-Most desktop setups mix everything into one mutable filesystem and hope it stays coherent. This one splits the system into three layers, each with its own update cadence and blast radius:
+Most desktop setups mix everything into one mutable filesystem and hope it stays coherent. This one splits the system into two layers, each with its own update cadence and blast radius:
 
 | Layer | Manages | Mutable? | Updated by |
 | --- | --- | --- | --- |
@@ -377,7 +377,7 @@ podman build -t nixbootc .            # or plain podman, no devenv needed
 | `test-packages` | `tools/test-packages.sh` | resolve the package set in a container |
 | `build-os` / `lint-os` | devenv scripts | the image build CI runs / shellcheck |
 | `build-vm` | `tools/build-vm.sh` | image → qcow2, raw or ISO |
-| — | `tools/run-vm.sh` | boot the qcow2 on qemu |
+| `run-vm` | `tools/run-vm.sh` | boot the qcow2 on qemu |
 | `try-os` | `tools/try-it.sh` | preflight → build → boot |
 | — | `tools/rechunk-measure.sh` | what rechunking reclaims, measured |
 

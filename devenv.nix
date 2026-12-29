@@ -110,6 +110,8 @@ in
   scripts.preflight.exec = ''exec ${osPreflight} "$@"'';
   scripts.test-packages.exec = ''exec ${osTestPackages} "$@"'';
   scripts.build-vm.exec = ''exec ${osBuildVm} "$@"'';
+  # Boot the qcow2 from build-vm; fetches its own qemu, no libvirt needed.
+  scripts.run-vm.exec = ''exec "$DEVENV_ROOT/tools/run-vm.sh" "$@"'';
   scripts.try-os.exec = ''exec ${osTryIt} "$@"'';
 
   # BOTH HOOKS ARE OPT-IN. `enable = false` is deliberate, not drift: commits
