@@ -70,7 +70,7 @@ Layered by `build_files/10-packages.sh` and `15-desktop-base.sh`, with `tsflags=
 
 **Hardware.** `bluez` (installed, not enabled), `upower`, `thermald`, and `wpa_supplicant` as NetworkManager's Wi-Fi backend instead of `iwd`. `cpu-power.service` applies a cool policy at boot and after every resume (12 W sustained, EPP `balance_power`); `ujust boost` lifts it, `ujust cooler` goes colder, `ujust cpu-status` shows the limits and throttle counters.
 
-**Networking.** `tailscale`, with `tailscaled` enabled and the tunnel MTU clamped to 1200 ([why](#the-tailnet-mtu-clamp)); `nmap-ncat`.
+**Networking.** `nmap-ncat`. Tailscale is not in the image: the dotfiles install it from Nix, so a security fix does not wait for Fedora.
 
 **Tooling the base omits.** `just` (the `ujust` recipes), `dconf` (where GTK settings live), `git-core` (the install recipes clone before Nix exists), `chrony`, `stow`, `zsh`, `wl-clipboard`, and rootless `podman`, verified working for distrobox from Nix.
 
@@ -181,10 +181,12 @@ ujust install-nix               # Determinate Nix in ostree mode (survives upgra
 ujust install-home-manager      # home-manager switch: brings in Hyprland itself, and themes it
 ```
 
-Then join the tailnet once per machine (`tailscaled` is already running), and reboot into **Hyprland (NixGL)** at the greeter:
+Then reboot into **Hyprland (NixGL)** at the greeter.
+
+Tailscale comes with the dotfiles' `full` profile (`~/Documents/.dotfiles/setup/hm.sh`), not the `minimal` one that `install-home-manager` switches to. After that switch, join the tailnet once per machine:
 
 ```bash
-sudo tailscale up
+sudo tailscale up --operator=$USER
 ```
 
 Optional:
@@ -240,16 +242,12 @@ A black screen at the greeter: press Esc at power on, `e` on the entry, and add 
 | port | service | state |
 | --- | --- | --- |
 | `:22` | sshd | **test VMs only** (`ConditionVirtualization=vm`) |
-| `:41641` | tailscaled | open, required |
+| `:41641` | tailscaled | open, required (installed by the dotfiles) |
 | `:5353` | avahi-daemon | disabled, service and socket |
 | `:5355` | LLMNR | off |
 | `192.168.240.1:53`, `:67` | dnsmasq | bound to `waydroid0` only |
 
 A static nftables ruleset that leaves tailscale's and waydroid's chains alone is the open item here.
-
-### The tailnet MTU clamp
-
-`tailscaled.service.d/10-mtu.conf` sets `TS_DEBUG_MTU=1200`, down from 1280. Not because of this machine's network (`tracepath` says 1500), but the far end: in the k3s cluster, the Tailscale operator's proxy pods sit on 1280-MTU interfaces *and* run Tailscale themselves, so a full-size tunnel packet fits through neither and is dropped silently. At 1200, a 612 KB image that used to time out arrives in 2–4 s. The real fix is a `ProxyClass` on the operator side; this is the client-side workaround.
 
 ### Image signing
 
