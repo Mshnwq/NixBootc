@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="./assets/logo.gif" alt="NixBootc logo: the bootc seal in its container, freezing and shaking off the ice while Nix snowflakes fall" width="240">
+
 # NixBootc
 
 **An immutable Linux desktop built like a container: Fedora bootc underneath, Hyprland from Nix on top.**
@@ -17,7 +19,7 @@ The OS is not installed and then patched by hand. It is **built** in CI, **signe
 | **Base** | [`quay.io/fedora/fedora-bootc:45`](https://quay.io/repository/fedora/fedora-bootc), upstream Fedora with nothing in between |
 | **Image** | `ghcr.io/mshnwq/nixbootc`, **860 MB** to download, cosign-signed |
 | **Boot** | **8.2 s** from power on to the login screen on the laptop it runs on, 3.4 s of it firmware ([how](https://github.com/Mshnwq/NixBootc/wiki/Boot-time)) |
-| **CI** | a push becomes a published, signed image in **~3 minutes** ([how](https://github.com/Mshnwq/NixBootc/wiki/CI-v2.0)) |
+| **CI** | a push becomes a published, signed image in **under 3 minutes** ([how](https://github.com/Mshnwq/NixBootc/wiki/CI-v2.0)) |
 | **Desktop** | Hyprland, from Nix and home-manager, not from the image |
 | **Login** | greetd + a patched tuigreet in kmscon, themed from the wallpaper's palette |
 
@@ -296,7 +298,7 @@ The guards are the point. `dnf remove` also removes reverse dependencies, so a o
 
 ## How CI works
 
-One job on GitHub Actions, from push to signed image in **~3 minutes** with warm caches (about 8.5 before):
+One job on GitHub Actions, from push to signed image in **under 3 minutes** with warm caches (about 8.5 before):
 
 ```mermaid
 flowchart LR
@@ -416,7 +418,7 @@ The long-form write-ups live in the [wiki](https://github.com/Mshnwq/NixBootc/wi
 | Page | What it covers |
 | --- | --- |
 | [Boot time](https://github.com/Mshnwq/NixBootc/wiki/Boot-time) | 22.1 s → 8.2 s: the analysis, every change by boot phase, the i915 story, GRUB, dead ends, trade-offs |
-| [CI v2.0](https://github.com/Mshnwq/NixBootc/wiki/CI-v2.0) | the image build from 8.5 minutes to under 4: profiling, caches, evidence the image is unchanged |
+| [CI v2.0](https://github.com/Mshnwq/NixBootc/wiki/CI-v2.0) | the image build from 8.5 minutes to under 3: profiling, caches, evidence the image is unchanged |
 | [CI v2.1](https://github.com/Mshnwq/NixBootc/wiki/CI-v2.1) | the follow-up: four defects fixed, sign-once, background pull, fewer changed layers |
 | [Extra](https://github.com/Mshnwq/NixBootc/wiki/Extra) | side work, such as the [fingerprint](https://github.com/Mshnwq/NixBootc/wiki/Fingerprint) attempt |
 
@@ -428,5 +430,6 @@ The long-form write-ups live in the [wiki](https://github.com/Mshnwq/NixBootc/wi
 - [Universal Blue](https://universal-blue.org/): the image template this started from, and `ujust`
 - [Determinate Systems](https://determinate.systems/): a Nix installer with proper ostree support
 - [greetd](https://sr.ht/~kennylevinsen/greetd/), [tuigreet](https://github.com/apognu/tuigreet), [kmscon](https://github.com/Aetf/kmscon): the login screen
+- Logo: the [Nix snowflake](https://github.com/NixOS/nixos-artwork) (CC-BY 4.0) and the [bootc](https://github.com/bootc-dev/bootc) seal, combined and animated
 
 Licensed under [Apache 2.0](./LICENSE).

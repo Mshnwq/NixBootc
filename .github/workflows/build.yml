@@ -17,6 +17,7 @@ on:
       - main
     paths-ignore:
       - "**/*.md"
+      - "assets/**"
   workflow_dispatch:
 
 env:
