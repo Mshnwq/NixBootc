@@ -140,11 +140,12 @@ dnf_install upower
 # layer. They are installed from Nix instead, which keeps them
 # out of /usr and out of every image upgrade.
 #
-# lxpolkit stays: it is GTK, not Qt, and it is the authentication agent the
-# session actually uses -- 15-desktop-base.sh installs polkit for it.
 # filezilla has been removed and is managed as a Nix package like the
 # Qt apps above.
-dnf_install lxpolkit
+#
+# No polkit agent here: the Quickshell bar asks for admin passwords, through
+# polkit-agent-helper.socket (30-services.sh). lxpolkit did it before and was
+# the only user of gtk2, 13 MiB.
 
 # General networking utility (nc). Kept: it was only ever grouped with the
 # virtualization block below, and costs almost nothing on its own.

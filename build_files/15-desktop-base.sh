@@ -44,7 +44,7 @@ dnf_install xdg-desktop-portal
 # Audio. Bazzite ships a full pipewire stack; base-main does not.
 dnf_install pipewire-pulseaudio wireplumber
 
-# Authentication agent backend for lxpolkit.
+# Decides who may do what, and checks the passwords the Quickshell bar asks for.
 dnf_install polkit
 
 # One base font, so GUI applications have something to fall back on rather

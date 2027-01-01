@@ -158,7 +158,7 @@ dnf5 remove -y \
 #                          GTK stack sits on it. glycin-loaders is the only
 #                          consumer of glycin-libs, so removing the loaders
 #                          orphans the lib, and removing the lib takes
-#                          gdk-pixbuf2 -> gtk2 + gtk3 -> lxpolkit, librsvg2,
+#                          gdk-pixbuf2 -> gtk3, librsvg2,
 #                          xdg-desktop-portal(-gtk) and Xwayland
 #                          with it. Measured: 18 packages / 98 MiB with
 #                          --no-autoremove, 119 packages / 419 MiB without,
@@ -166,9 +166,6 @@ dnf5 remove -y \
 #                          `rpm -q --whatrequires glycin-loaders` says "no
 #                          package requires" it, which is true and useless --
 #                          the dependency runs through glycin-libs.
-#   gtk2 (13.0 MiB)        lxpolkit links libgtk-x11-2.0.so.0, and lxpolkit is
-#                          this session's polkit agent (10-packages.sh:104).
-#                          Removing gtk2 kills every authentication dialog.
 #   google-noto-color-emoji-fonts (4.8 MiB)
 #                          The ONLY colour emoji font on the system. Nix ships
 #                          898 Noto files but no colour emoji, so `fc-match
@@ -227,7 +224,7 @@ required=(
   greetd kmscon util-linux glibc-langpack-en
   pipewire pipewire-libs wireplumber bluez upower
   mesa-dri-drivers xorg-x11-server-Xwayland
-  lxpolkit gtk2 gtk3 gdk-pixbuf2 glycin-libs
+  polkit gtk3 gdk-pixbuf2 glycin-libs
   google-noto-color-emoji-fonts adwaita-mono-fonts
   git-core zsh just podman libpwquality
   plymouth plymouth-system-theme dracut btrfs-progs

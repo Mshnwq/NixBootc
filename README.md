@@ -62,7 +62,7 @@ That's why Hyprland is *not* installed with `dnf` here. The image ships only the
 
 Layered by `build_files/10-packages.sh` and `15-desktop-base.sh`, with `tsflags=nodocs` and `install_weak_deps=False`. The base is stripped too (`44-strip-base.sh`, `45-slim.sh`), and every removal is guarded so a cascade fails the build instead of the boot.
 
-**Graphics and session.** `mesa-dri-drivers`, `xorg-x11-server-Xwayland`, `polkit` with `lxpolkit` as the agent the session uses, and a `Hyprland (NixGL)` entry in `/usr/share/wayland-sessions`. NVIDIA is not supported: `nouveau` is blacklisted (`10-blacklist-nouveau.conf`), because on this laptop's MX250 it oopses on probe and hard-freezes suspend.
+**Graphics and session.** `mesa-dri-drivers`, `xorg-x11-server-Xwayland`, `polkit` with its helper socket (the Quickshell bar from the dotfiles asks for the password), and a `Hyprland (NixGL)` entry in `/usr/share/wayland-sessions`. NVIDIA is not supported: `nouveau` is blacklisted (`10-blacklist-nouveau.conf`), because on this laptop's MX250 it oopses on probe and hard-freezes suspend.
 
 **Greeter.** `greetd` + patched `tuigreet` 0.11.2 inside `kmscon`: a terminal login, no display server. When `/var/lib/greetd-pywal` holds a valid palette and wallpaper (the dotfiles' `programs/greetd.nix` writes them on every wallpaper change), the wrapper draws the wallpaper and matrix rain behind the login. On bad input, a kmscon or tuigreet failure, `/etc/greetd/no-kmscon` or the kernel argument `greetd.plain`, it fails open to a plain, unprivileged `tuigreet`. Only kmscon runs as root; tuigreet runs as `greetd` either way. The greeter's session has no root user manager (`user-early-light`), which took a second off every boot.
 
